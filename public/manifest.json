@@ -1,0 +1,33 @@
+{
+  "name": "El Rincón del Mate",
+  "short_name": "Rincón Mate",
+  "description": "Sistema de gestión para El Rincón del Mate",
+  "start_url": "/",
+  "display": "standalone",
+  "theme_color": "#654321",
+  "background_color": "#F5E6D8",
+  "icons": [
+    {
+      "src": "/logo.jpeg",
+      "sizes": "48x48",
+      "type": "image/jpeg",
+      "purpose": "any"
+    },
+    {
+      "src": "/logo.jpeg",
+      "sizes": "192x192",
+      "type": "image/jpeg",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/logo.jpeg",
+      "sizes": "512x512",
+      "type": "image/jpeg",
+      "purpose": "any maskable"
+    }
+  ],
+  "categories": ["food", "business"],
+  "lang": "es",
+  "scope": "/",
+  "prefer_related_applications": false
+} 

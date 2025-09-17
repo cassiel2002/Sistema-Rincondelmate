@@ -1,0 +1,21 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "NodeNext",
+    "outDir": "./dist",
+    "esModuleInterop": true,
+    "forceConsistentCasingInFileNames": true,
+    "strict": true,
+    "skipLibCheck": true,
+    "baseUrl": "./src",
+    "paths": {
+      "@server_utils/*": ["utils/*"],
+      "@server_config/*": ["config/*"],
+      "@server_services/*": ["services/*"],
+      "@server_prompts/*": ["prompts/*"],
+      "@root_src/*": ["../../src/*"]
+    }
+  },
+  "include": ["src/**/*.ts", "../../src/**/*.ts"],
+  "exclude": ["node_modules"]
+} 
