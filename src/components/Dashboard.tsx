@@ -3,10 +3,33 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { Plus, Users, DollarSign, CreditCard, Banknote, Clock, CheckCircle, Utensils } from 'lucide-react';
 import { useStore } from '../store/useStore';
 import { Mesa, PedidoItem } from '../types';
-import { updateMesa, addVenta, addMesa, deleteMesa } from '../services/firebase';
+import { updateMesa, addMesa, deleteMesa, registrarVentaYLiberarMesa, descontarStockPedido } from '../services/firebase';
 import PedidoModal from './PedidoModal';
 import EditarPedidoModal from './EditarPedidoModal';
 import RemitoModal from './RemitoModal';
+import { formatoEspera, minutosDesde } from '../utils/dates';
+
+// Curva ease-out fuerte para entradas/salidas (respuesta inmediata)
+const EASE_OUT = [0.23, 1, 0.32, 1] as const;
+
+// Función para ordenar mesas por número
+const ordenarMesas = (mesasArray: Mesa[]) => {
+  return [...mesasArray].sort((a, b) => {
+    // Si ambas tienen numeroMesa, ordenar por número
+    if (a.numeroMesa !== undefined && b.numeroMesa !== undefined) {
+      return a.numeroMesa - b.numeroMesa;
+    }
+    // Si solo una tiene numeroMesa, poner la que no tiene al final
+    if (a.numeroMesa === undefined && b.numeroMesa !== undefined) {
+      return 1;
+    }
+    if (a.numeroMesa !== undefined && b.numeroMesa === undefined) {
+      return -1;
+    }
+    // Si ninguna tiene numeroMesa, mantener orden original
+    return 0;
+  });
+};
 
 const Dashboard: React.FC = () => {
   const { 
@@ -17,33 +40,32 @@ const Dashboard: React.FC = () => {
     totalTransferencia,
     updateMesa: updateMesaStore,
     addVenta: addVentaStore,
-    addMesa: addMesaStore,
-    deleteMesa: deleteMesaStore
+    deleteMesa: deleteMesaStore,
+    setProductoStock
   } = useStore();
   
   const [selectedMesa, setSelectedMesa] = useState<Mesa | null>(null);
   const [showPedidoModal, setShowPedidoModal] = useState(false);
   const [showEditarPedidoModal, setShowEditarPedidoModal] = useState(false);
   const [mesaRemito, setMesaRemito] = useState<Mesa | null>(null);
-  const [localMesas, setLocalMesas] = useState<Mesa[]>([]);
+  const [localMesas, setLocalMesas] = useState<Mesa[]>(() => ordenarMesas(mesas));
   const [liberatingMesaId, setLiberatingMesaId] = useState<string | null>(null);
   const [liberatedMesaId, setLiberatedMesaId] = useState<string | null>(null);
   const [showNuevaMesaModal, setShowNuevaMesaModal] = useState(false);
   const [nuevoNumeroMesa, setNuevoNumeroMesa] = useState('');
   const [errorNumeroMesa, setErrorNumeroMesa] = useState('');
   const [creandoMesa, setCreandoMesa] = useState(false);
+  // Reloj para el "hace X min" de las mesas ocupadas (se refresca cada 30 s)
+  const [ahora, setAhora] = useState(() => new Date());
+  useEffect(() => {
+    const id = window.setInterval(() => setAhora(new Date()), 30_000);
+    return () => window.clearInterval(id);
+  }, []);
 
   // Sincronizar localMesas con el store global (que viene de Firebase)
   useEffect(() => {
-    console.log('🔄 Sincronizando localMesas con store:', {
-      mesasStore: mesas.length,
-      mesasStoreIds: mesas.map(m => ({ id: m.id, numeroMesa: m.numeroMesa }))
-    });
-    
     // Ordenar las mesas por numeroMesa antes de sincronizar
     const mesasOrdenadas = ordenarMesas(mesas);
-    
-    console.log('📊 Mesas ordenadas:', mesasOrdenadas.map(m => ({ id: m.id, numeroMesa: m.numeroMesa })));
     
     // Sincronizar con las mesas ordenadas
     setLocalMesas(mesasOrdenadas);
@@ -158,73 +180,49 @@ const Dashboard: React.FC = () => {
 
 
   const handleLiberarMesa = async (mesa: Mesa) => {
-    // Iniciar animación de liberación
+    if (liberatingMesaId) return; // evita doble click mientras se guarda
     setLiberatingMesaId(mesa.id);
-    
+
     try {
-      // CREAR VENTA ANTES de liberar la mesa
       if (mesa.pedido.length > 0 && mesa.metodoPago) {
-        console.log('💰 Creando venta antes de liberar la mesa...');
-        
-        // Descontar stock de productos
-        console.log('📦 Descontando stock de productos...');
-        const { updateProductoStock } = await import('../services/firebase');
-        
-        for (const item of mesa.pedido) {
-          try {
-            await updateProductoStock(item.productoId, item.cantidad);
-            console.log(`✅ Stock actualizado para ${item.nombre}: -${item.cantidad}`);
-          } catch (error) {
-            console.warn(`⚠️ Error actualizando stock para ${item.nombre}:`, error);
-          }
-        }
-        
         const venta = {
           tipo: 'mesa' as const,
           mesaId: mesa.id,
+          numeroMesa: mesa.numeroMesa,
           detalles: mesa.pedido,
           total: mesa.total,
           metodoPago: mesa.metodoPago,
           hora: new Date()
         };
-        
-        const ventaRef = await addVenta(venta);
-        const ventaCompleta = { id: ventaRef.id, ...venta };
-        addVentaStore(ventaCompleta);
-        
-        console.log('✅ Venta creada exitosamente:', ventaRef.id);
-      }
-      
-      // Ahora liberar la mesa
-      const updatedMesa: Mesa = {
-        ...mesa,
-        nombreCliente: undefined, // Limpiar nombre del cliente
-        estado: 'libre',
-        pedido: [],
-        total: 0,
-        metodoPago: undefined,
-        hora: undefined
-      };
 
-      // Actualizar la mesa en Firebase
-      await updateMesa(updatedMesa);
-      // El listener de Firebase actualizará el store automáticamente
-      
-      // Mostrar animación de éxito
+        // Venta + liberar mesa en una sola escritura atómica
+        const ventaId = await registrarVentaYLiberarMesa(mesa, venta);
+        addVentaStore({ id: ventaId, ...venta });
+
+        // El stock se descuenta después: si falla, la venta ya quedó registrada
+        const stocks = await descontarStockPedido(mesa.pedido);
+        stocks.forEach(({ productoId, stock }) => setProductoStock(productoId, stock));
+      } else {
+        // Mesa sin pedido cobrable: solo se libera
+        await updateMesa({
+          ...mesa,
+          nombreCliente: undefined,
+          estado: 'libre',
+          pedido: [],
+          total: 0,
+          metodoPago: undefined,
+          hora: undefined
+        });
+      }
+
       setLiberatingMesaId(null);
-      setLiberatedMesaId(updatedMesa.id);
-      
-      // Ocultar animación después de 2 segundos
-      setTimeout(() => {
-        setLiberatedMesaId(null);
-      }, 2000);
-      
+      setLiberatedMesaId(mesa.id);
+      setTimeout(() => setLiberatedMesaId(null), 1600);
+
       setShowPedidoModal(false);
       setSelectedMesa(null);
-      
-      console.log('✅ Mesa liberada exitosamente');
     } catch (error) {
-      console.error('❌ Error liberating mesa:', error);
+      console.error('Error liberating mesa:', error);
       alert('Error al liberar la mesa. Verifica la conexión a Firebase.');
       setLiberatingMesaId(null);
     }
@@ -358,27 +356,6 @@ const Dashboard: React.FC = () => {
     setNuevoNumeroMesa('');
     setErrorNumeroMesa('');
   };
-
-  // Función para ordenar mesas por número
-  const ordenarMesas = (mesasArray: Mesa[]) => {
-    return [...mesasArray].sort((a, b) => {
-      // Si ambas tienen numeroMesa, ordenar por número
-      if (a.numeroMesa !== undefined && b.numeroMesa !== undefined) {
-        return a.numeroMesa - b.numeroMesa;
-      }
-      // Si solo una tiene numeroMesa, poner la que no tiene al final
-      if (a.numeroMesa === undefined && b.numeroMesa !== undefined) {
-        return 1;
-      }
-      if (a.numeroMesa !== undefined && b.numeroMesa === undefined) {
-        return -1;
-      }
-      // Si ninguna tiene numeroMesa, mantener orden original
-      return 0;
-    });
-  };
-
-
 
   const getMesaEstado = (mesa: Mesa) => {
     if (mesa.estado === 'ocupada') {
@@ -516,6 +493,7 @@ const Dashboard: React.FC = () => {
         </h2>
         
         <div className="grid grid-cols-2 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-3 sm:gap-4 md:gap-6">
+          <AnimatePresence mode="popLayout" initial={false}>
           {ordenarMesas(localMesas).map((mesa, index) => {
             const estado = getMesaEstado(mesa);
             const visual = getMesaVisual(estado);
@@ -524,35 +502,37 @@ const Dashboard: React.FC = () => {
             return (
               <motion.div
                 key={mesa.id}
-                initial={{ opacity: 0, scale: 0.9 }}
-                animate={{ 
-                  opacity: mesa.eliminando ? 0 : 1, 
-                  scale: mesa.eliminando ? 0.8 : 1,
-                  y: mesa.eliminando ? -20 : 0
+                layout="position"
+                initial={{ opacity: 0, y: 12, scale: 0.96 }}
+                animate={{
+                  opacity: mesa.eliminando ? 0 : 1,
+                  scale: mesa.eliminando ? 0.94 : 1,
+                  y: 0
                 }}
-                exit={{ opacity: 0, scale: 0.8, y: -20 }}
-                transition={{ 
-                  delay: mesa.eliminando ? 0 : index * 0.03,
-                  duration: mesa.eliminando ? 0.3 : 0.4
+                exit={{ opacity: 0, scale: 0.94, transition: { duration: 0.18, ease: EASE_OUT } }}
+                transition={{
+                  // stagger corto y con tope para no frenar la carga de muchas mesas
+                  delay: mesa.eliminando ? 0 : Math.min(index * 0.035, 0.3),
+                  duration: mesa.eliminando ? 0.25 : 0.32,
+                  ease: EASE_OUT,
+                  layout: { type: 'spring', duration: 0.4, bounce: 0.15 }
                 }}
-                className={`relative p-3 sm:p-4 md:p-6 rounded-lg sm:rounded-xl md:rounded-2xl border-2 transition-all hover:scale-102 ${visual.colorClasses} ${visual.border} backdrop-blur-md shadow-lg hover:shadow-xl ${
-                  liberatingMesaId === mesa.id ? 'animate-pulse ring-2 sm:ring-4 ring-yellow-400 ring-opacity-75' : ''
+                className={`mesa-card relative p-3 sm:p-4 md:p-6 rounded-lg sm:rounded-xl md:rounded-2xl border-2 ${visual.colorClasses} ${visual.border} backdrop-blur-md shadow-lg ${
+                  liberatingMesaId === mesa.id ? 'mesa-card--busy ring-2 sm:ring-4 ring-yellow-400 ring-opacity-75' : ''
                 } ${
-                  liberatedMesaId === mesa.id ? 'animate-bounce ring-2 sm:ring-4 ring-green-400 ring-opacity-75' : ''
+                  liberatedMesaId === mesa.id ? 'ring-2 sm:ring-4 ring-green-400 ring-opacity-75' : ''
                 } ${
                   mesa.eliminando ? 'ring-2 sm:ring-4 ring-red-400 ring-opacity-75' : ''
                 }`}
-                whileHover={{ 
-                  y: mesa.eliminando ? 0 : -4,
-                  transition: { duration: 0.15 }
-                }}
               >
                 {/* Emoji de mesa */}
                 <div className="text-center mb-2 sm:mb-3">
                   <motion.div
                     className="text-2xl sm:text-3xl md:text-4xl mb-1 sm:mb-2"
-                    animate={estado === 'pendiente' ? { rotate: [0, 5, -5, 0] } : {}}
-                    transition={{ duration: 2, repeat: estado === 'pendiente' ? Infinity : 0 }}
+                    key={estado}
+                    initial={{ opacity: 0, scale: 0.85, filter: 'blur(2px)' }}
+                    animate={{ opacity: 1, scale: 1, filter: 'blur(0px)' }}
+                    transition={{ duration: 0.25, ease: EASE_OUT }}
                   >
                     {visual.emoji}
                   </motion.div>
@@ -571,8 +551,9 @@ const Dashboard: React.FC = () => {
                    
                   {mesa.total > 0 && (
                     <motion.div
-                      initial={{ scale: 0 }}
-                      animate={{ scale: 1 }}
+                      initial={{ opacity: 0, scale: 0.95 }}
+                      animate={{ opacity: 1, scale: 1 }}
+                      transition={{ duration: 0.2, ease: EASE_OUT }}
                       className="mt-2 p-1.5 sm:p-2 bg-white bg-opacity-20 rounded-lg"
                     >
                       <p className="text-white font-bold text-sm sm:text-base md:text-lg">${mesa.total.toFixed(2)}</p>
@@ -604,8 +585,11 @@ const Dashboard: React.FC = () => {
                         </p>
                       )}
                       {mesa.hora && (
-                        <p className="text-white text-xs opacity-60 mt-1">
-                          🕐 {mesa.hora.toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' })}
+                        <p className="text-white text-xs opacity-70 mt-1 tabular-nums">
+                          🕐 {mesa.hora.toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit' })}
+                          <span className={`block ${minutosDesde(mesa.hora, ahora) >= 60 ? 'text-amber-200 font-semibold' : ''}`}>
+                            ⏳ {formatoEspera(mesa.hora, ahora)}
+                          </span>
                         </p>
                       )}
                     </motion.div>
@@ -757,16 +741,18 @@ const Dashboard: React.FC = () => {
                 {/* Overlay de éxito al liberar */}
                 {liberatedMesaId === mesa.id && (
                   <motion.div
-                    initial={{ opacity: 0, scale: 0.8 }}
+                    initial={{ opacity: 0, scale: 0.96 }}
                     animate={{ opacity: 1, scale: 1 }}
-                    exit={{ opacity: 0, scale: 0.8 }}
+                    exit={{ opacity: 0, scale: 0.96 }}
+                    transition={{ duration: 0.22, ease: EASE_OUT }}
                     className="absolute inset-0 bg-green-500 bg-opacity-90 rounded-xl sm:rounded-2xl flex items-center justify-center"
                   >
                     <div className="text-center text-white">
                       <motion.div
                         className="text-4xl sm:text-6xl mb-2"
-                        animate={{ scale: [1, 1.2, 1] }}
-                        transition={{ duration: 0.5, repeat: 3 }}
+                        initial={{ scale: 0.6, rotate: -12 }}
+                        animate={{ scale: 1, rotate: 0 }}
+                        transition={{ type: 'spring', duration: 0.45, bounce: 0.35 }}
                       >
                         ✅
                       </motion.div>
@@ -778,23 +764,19 @@ const Dashboard: React.FC = () => {
               </motion.div>
             );
           })}
+          </AnimatePresence>
           
           {/* Botón para agregar nueva mesa */}
           <motion.div
+            layout="position"
             initial={{ opacity: 0, scale: 0.9 }}
             animate={{ opacity: 1, scale: 1 }}
-            transition={{ delay: localMesas.length * 0.05 }}
-            className="relative p-6 rounded-2xl border-2 border-dashed border-slate-400 border-opacity-50 transition-all hover:scale-105 bg-slate-800 bg-opacity-30 backdrop-blur-md shadow-lg hover:shadow-xl hover:border-slate-300"
-            whileHover={{ 
-              y: -8,
-              transition: { duration: 0.2 }
-            }}
+            transition={{ delay: Math.min(localMesas.length * 0.035, 0.3), duration: 0.32, ease: EASE_OUT }}
+            className="mesa-card relative p-6 rounded-2xl border-2 border-dashed border-slate-400 border-opacity-50 bg-slate-800 bg-opacity-30 backdrop-blur-md shadow-lg hover:border-slate-300"
           >
             <div className="text-center">
               <motion.div
                 className="text-4xl mb-4"
-                animate={{ scale: [1, 1.1, 1] }}
-                transition={{ duration: 2, repeat: Infinity }}
               >
                 ➕
               </motion.div>

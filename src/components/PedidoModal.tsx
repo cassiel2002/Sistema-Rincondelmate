@@ -1,6 +1,6 @@
-import React, { useState, useMemo, useEffect, useRef } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
-import { X, Plus, Minus, Search, Keyboard } from 'lucide-react';
+import React, { useState, useMemo, useEffect } from 'react';
+import { motion } from 'framer-motion';
+import { X, Plus, Minus, Search } from 'lucide-react';
 import { Mesa, PedidoItem, Producto } from '../types';
 
 interface PedidoModalProps {
@@ -16,8 +16,6 @@ const PedidoModal: React.FC<PedidoModalProps> = ({ mesa, productos, onSave, onCl
   const [nombreCliente, setNombreCliente] = useState('');
   const [searchTerm, setSearchTerm] = useState('');
   const [isAddingProduct, setIsAddingProduct] = useState(false);
-  const [showKeyboardHelp, setShowKeyboardHelp] = useState(false);
-  const searchInputRef = useRef<HTMLInputElement>(null);
 
   // Inicializar el pedido con los productos existentes de la mesa
   useEffect(() => {

@@ -1,132 +1,81 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect, useCallback } from 'react';
 import { motion } from 'framer-motion';
 import { BarChart3, Download, Trash2, Filter, Eye, Edit } from 'lucide-react';
 import { useStore } from '../store/useStore';
 import { Venta } from '../types';
-import { deleteVenta } from '../services/firebase';
-import * as XLSX from 'xlsx';
+import { deleteVenta, updateVenta, updateProductoStock } from '../services/firebase';
 import VentaDetalleModal from './VentaDetalleModal';
 import EditarVentaModal from './EditarVentaModal';
+import {
+  Periodo,
+  getPeriodoRange,
+  isSameLocalDay,
+  msUntilNextMidnight,
+  toLocalDateKey,
+} from '../utils/dates';
+import {
+  FiltroMetodo,
+  FiltroTipo,
+  calcularTotales,
+  filtrarVentas,
+  getFechaVenta,
+  getMesaLabel,
+  ordenarVentasValidas,
+} from '../utils/ventas';
+import { exportarVentasExcel } from '../utils/ventasExport';
+
+const PERIODOS: Record<Periodo, { label: string; corto: string; texto: string; icono: string }> = {
+  dia: { label: 'Día', corto: 'D', texto: 'Hoy', icono: '📅' },
+  semana: { label: 'Semana', corto: 'S', texto: 'Esta Semana', icono: '📆' },
+  mes: { label: 'Mes', corto: 'M', texto: 'Este Mes', icono: '🗓️' },
+};
 
 const Ventas: React.FC = () => {
-  const { 
-    ventas, 
+  const {
+    ventas,
+    mesas,
     deleteVenta: deleteVentaStore,
     updateVenta: updateVentaStore
   } = useStore();
   const [filtroFecha, setFiltroFecha] = useState('');
-  const [filtroMetodo, setFiltroMetodo] = useState<'todos' | 'efectivo' | 'transferencia'>('todos');
-  const [filtroTipo, setFiltroTipo] = useState<'todos' | 'mesa' | 'para_llevar'>('todos');
+  const [filtroMetodo, setFiltroMetodo] = useState<FiltroMetodo>('todos');
+  const [filtroTipo, setFiltroTipo] = useState<FiltroTipo>('todos');
   const [selectedVenta, setSelectedVenta] = useState<Venta | null>(null);
   const [editingVenta, setEditingVenta] = useState<Venta | null>(null);
-  const [selectedPeriodo, setSelectedPeriodo] = useState<'dia' | 'semana' | 'mes'>('dia');
-  const [fechaInicio, setFechaInicio] = useState('');
-  const [fechaFin, setFechaFin] = useState('');
+  const [selectedPeriodo, setSelectedPeriodo] = useState<Periodo>('dia');
+  // Fecha de referencia para calcular el período. Se renueva a medianoche
+  // para que "Hoy" no quede pegado en el día anterior si la app queda abierta.
+  const [referencia, setReferencia] = useState(() => new Date());
 
-  // Usar solo ventas (los pedidos para llevar ahora se crean directamente como ventas)
-  const todasLasVentas = useMemo(() => {
-    console.log('🔄 Recalculando ventas. Total en store:', ventas.length);
-    
-    // Filtrar ventas con fechas válidas
-    const ventasValidas = ventas.filter(venta => {
-      if (!venta.hora) {
-        console.warn('⚠️ Venta sin fecha:', venta);
-        return false;
-      }
-      
-      const fecha = new Date(venta.hora);
-      if (isNaN(fecha.getTime())) {
-        console.warn('⚠️ Venta con fecha inválida:', venta);
-        return false;
-      }
-      
-      return true;
-    });
-    
-    console.log('✅ Ventas válidas después del filtro:', ventasValidas.length);
-    
-    // Ordenar por fecha/hora descendente
-    const ventasOrdenadas = ventasValidas.sort((a, b) => {
-      const fechaA = new Date(a.hora).getTime();
-      const fechaB = new Date(b.hora).getTime();
-      return fechaB - fechaA;
-    });
-    
-    return ventasOrdenadas;
-  }, [ventas]);
+  useEffect(() => {
+    const timer = window.setTimeout(() => setReferencia(new Date()), msUntilNextMidnight());
+    return () => window.clearTimeout(timer);
+  }, [referencia]);
 
-  const ventasFiltradas = todasLasVentas.filter(venta => {
-    let fechaMatch = true;
-    
-    // Log para ventas para llevar
-    if (venta.tipo === 'para_llevar') {
-      console.log('🔍 Procesando venta para llevar:', {
-        id: venta.id,
-        fecha: venta.hora,
-        total: venta.total,
-        tipo: venta.tipo
-      });
-    }
-    
-    // Validar que la venta tenga una fecha válida
-    if (!venta.hora || isNaN(new Date(venta.hora).getTime())) {
-      console.warn('⚠️ Venta con fecha inválida:', venta);
-      return false; // Excluir ventas con fechas inválidas
-    }
-    
-    try {
-      // Si hay filtro de fecha manual, usarlo
-      if (filtroFecha) {
-        const ventaFecha = new Date(venta.hora).toISOString().split('T')[0];
-        fechaMatch = ventaFecha === filtroFecha;
-      } else {
-        // Si no hay filtro manual, usar el período seleccionado
-        if (!fechaInicio || !fechaFin) {
-          fechaMatch = true; // Mostrar todas las ventas si no hay período configurado
-        } else {
-          const ventaDate = new Date(venta.hora);
-          const startDate = new Date(fechaInicio);
-          const endDate = new Date(fechaFin);
-          
-          // Validar que las fechas sean válidas
-          if (isNaN(ventaDate.getTime()) || isNaN(startDate.getTime()) || isNaN(endDate.getTime())) {
-            fechaMatch = true; // Mostrar la venta si hay problemas con las fechas
-          } else {
-            fechaMatch = ventaDate >= startDate && ventaDate <= endDate;
-          }
-        }
-      }
-      
-      // Filtro de fecha habilitado
-      console.log('✅ Filtro de fecha aplicado:', fechaMatch);
-      
-      const metodoMatch = filtroMetodo === 'todos' || venta.metodoPago === filtroMetodo;
-      const tipoMatch = filtroTipo === 'todos' || venta.tipo === filtroTipo;
-      
-      const resultado = fechaMatch && metodoMatch && tipoMatch;
-      
-      // Log para ventas para llevar que no pasan el filtro
-      if (venta.tipo === 'para_llevar' && !resultado) {
-        console.log('❌ Venta para llevar filtrada:', {
-          id: venta.id,
-          fechaMatch,
-          metodoMatch,
-          tipoMatch,
-          filtros: { filtroFecha, filtroMetodo, filtroTipo, fechaInicio, fechaFin }
-        });
-      }
-      
-      return resultado;
-    } catch (error) {
-      console.error('❌ Error procesando venta:', venta, error);
-      return false; // Excluir ventas que causen errores
-    }
-  });
+  // Rango del período en HORA LOCAL (ver src/utils/dates.ts)
+  const rangoPeriodo = useMemo(
+    () => getPeriodoRange(selectedPeriodo, referencia),
+    [selectedPeriodo, referencia]
+  );
+  const fechaInicio = toLocalDateKey(rangoPeriodo.inicio);
+  const fechaFin = toLocalDateKey(rangoPeriodo.fin);
 
-  const handleDelete = async (id: string, tipo: 'mesa' | 'para_llevar') => {
+  const todasLasVentas = useMemo(() => ordenarVentasValidas(ventas), [ventas]);
+
+  const ventasFiltradas = useMemo(
+    () =>
+      filtrarVentas(todasLasVentas, {
+        fechaEspecifica: filtroFecha || undefined,
+        rango: rangoPeriodo,
+        metodo: filtroMetodo,
+        tipo: filtroTipo,
+      }),
+    [todasLasVentas, filtroFecha, rangoPeriodo, filtroMetodo, filtroTipo]
+  );
+
+  const handleDelete = async (id: string) => {
     if (window.confirm('¿Estás seguro de que quieres eliminar este registro?')) {
       try {
-        // Todas las ventas (mesa y para llevar) se manejan igual ahora
         await deleteVenta(id);
         deleteVentaStore(id);
       } catch (error) {
@@ -141,55 +90,32 @@ const Ventas: React.FC = () => {
   };
 
   const handleSaveEditedVenta = async (ventaEditada: Venta) => {
-    console.log('🔄 Ventas: handleSaveEditedVenta ejecutado');
-    console.log('📝 Venta editada recibida:', ventaEditada);
-    console.log('📋 Venta original:', editingVenta);
-    
+    const ventaOriginal = editingVenta;
+    if (!ventaOriginal) return;
+
     try {
-      // Importar funciones necesarias
-      const { updateVenta, updatePedidoParaLlevar, updateProductoStock } = await import('../services/firebase');
-
-      // Calcular diferencias en stock
-      const ventaOriginal = editingVenta!;
+      // Diferencia de cantidades por producto (positivo = se vendió más)
       const diferenciasStock = new Map<string, number>();
-
-      // Calcular diferencias por producto
-      ventaOriginal.detalles.forEach(itemOriginal => {
-        const itemNuevo = ventaEditada.detalles.find(item => item.productoId === itemOriginal.productoId);
-        const cantidadNueva = itemNuevo ? itemNuevo.cantidad : 0;
-        const diferencia = cantidadNueva - itemOriginal.cantidad;
-        
-        if (diferencia !== 0) {
-          diferenciasStock.set(itemOriginal.productoId, diferencia);
-        }
+      ventaOriginal.detalles.forEach(item => {
+        diferenciasStock.set(item.productoId, (diferenciasStock.get(item.productoId) || 0) - item.cantidad);
+      });
+      ventaEditada.detalles.forEach(item => {
+        diferenciasStock.set(item.productoId, (diferenciasStock.get(item.productoId) || 0) + item.cantidad);
       });
 
-      // Productos nuevos agregados
-      ventaEditada.detalles.forEach(itemNuevo => {
-        const existeEnOriginal = ventaOriginal.detalles.some(item => item.productoId === itemNuevo.productoId);
-        if (!existeEnOriginal) {
-          diferenciasStock.set(itemNuevo.productoId, itemNuevo.cantidad);
-        }
-      });
+      // Primero se guarda la venta; si falla, el stock no se toca.
+      await updateVenta(ventaEditada);
+      updateVentaStore(ventaEditada);
 
-      // Actualizar stock según las diferencias
       for (const [productoId, diferencia] of diferenciasStock) {
-        if (diferencia !== 0) {
-          // Si la diferencia es positiva, se vendió más (descontar más stock)
-          // Si es negativa, se vendió menos (devolver stock)
+        if (diferencia === 0) continue;
+        try {
           await updateProductoStock(productoId, diferencia);
-          console.log(`📦 Stock actualizado para producto ${productoId}: ${diferencia > 0 ? '-' : '+'}${Math.abs(diferencia)}`);
+        } catch (error) {
+          console.warn(`No se pudo ajustar el stock del producto ${productoId}:`, error);
         }
       }
 
-      // Actualizar la venta en Firebase (todas las ventas se manejan igual ahora)
-      console.log('💾 Actualizando venta en Firebase...');
-      await updateVenta(ventaEditada);
-      
-      console.log('🔄 Actualizando venta en store...');
-      updateVentaStore(ventaEditada);
-
-      console.log('✅ Venta actualizada exitosamente, cerrando modal...');
       setEditingVenta(null);
       alert('✅ Venta actualizada exitosamente');
     } catch (error) {
@@ -198,414 +124,73 @@ const Ventas: React.FC = () => {
     }
   };
 
-
-
-  // Función para manejar cambios de período
-  const handlePeriodoChange = (periodo: 'dia' | 'semana' | 'mes') => {
+  const handlePeriodoChange = useCallback((periodo: Periodo) => {
     setSelectedPeriodo(periodo);
-    
-    const today = new Date();
-    let startDate = new Date();
-    let endDate = new Date();
-    
-    switch (periodo) {
-      case 'dia':
-        startDate.setHours(0, 0, 0, 0);
-        endDate.setHours(23, 59, 59, 999);
-        break;
-      case 'semana':
-        // Obtener el lunes de la semana actual
-        const dayOfWeek = today.getDay();
-        const daysToMonday = dayOfWeek === 0 ? 6 : dayOfWeek - 1;
-        startDate.setDate(today.getDate() - daysToMonday);
-        startDate.setHours(0, 0, 0, 0);
-        
-        // Obtener el domingo de la semana actual
-        endDate.setDate(startDate.getDate() + 6);
-        endDate.setHours(23, 59, 59, 999);
-        break;
-      case 'mes':
-        startDate.setDate(1);
-        startDate.setHours(0, 0, 0, 0);
-        endDate.setMonth(today.getMonth() + 1, 0);
-        endDate.setHours(23, 59, 59, 999);
-        break;
-    }
-    
-    const fechaInicioStr = startDate.toISOString().split('T')[0];
-    const fechaFinStr = endDate.toISOString().split('T')[0];
-    
-    setFechaInicio(fechaInicioStr);
-    setFechaFin(fechaFinStr);
+    setReferencia(new Date());
     setFiltroFecha(''); // Limpiar filtro de fecha manual
-  };
-
-  // Función para obtener el texto del período seleccionado
-  const getPeriodoText = () => {
-    switch (selectedPeriodo) {
-      case 'dia':
-        return 'Hoy';
-      case 'semana':
-        return 'Esta Semana';
-      case 'mes':
-        return 'Este Mes';
-      default:
-        return 'Hoy';
-    }
-  };
-
-  // Función para obtener el icono del período
-  const getPeriodoIcon = () => {
-    switch (selectedPeriodo) {
-      case 'dia':
-        return '📅';
-      case 'semana':
-        return '📆';
-      case 'mes':
-        return '🗓️';
-      default:
-        return '📅';
-    }
-  };
-
-  // Inicializar fechas al montar el componente
-  React.useEffect(() => {
-    handlePeriodoChange('dia');
   }, []);
 
+  const getPeriodoText = () => PERIODOS[selectedPeriodo].texto;
+  const getPeriodoIcon = (periodo: Periodo = selectedPeriodo) => PERIODOS[periodo].icono;
+
+  const fechaArchivo = () => toLocalDateKey(new Date());
+
   const exportToExcel = () => {
-    // Preparar datos principales con emojis y formato mejorado
-    const data = ventasFiltradas.map(venta => ({
-      '📅 Fecha': new Date(venta.hora).toLocaleDateString('es-ES', {
-        weekday: 'long',
-        year: 'numeric',
-        month: 'long',
-        day: 'numeric'
-      }),
-      '🕐 Hora': new Date(venta.hora).toLocaleTimeString('es-ES', {
-        hour: '2-digit',
-        minute: '2-digit'
-      }),
-      '🏷️ Tipo': venta.tipo === 'mesa' ? '🍽️ Mesa' : '📦 Para Llevar',
-      '🪑 Mesa': venta.mesaId ? `Mesa ${venta.mesaId.split('-')[1]}` : 'N/A',
-      '💳 Método': venta.metodoPago === 'efectivo' ? '💵 Efectivo' : '🏦 Transferencia',
-      '💰 Total': `$${venta.total.toFixed(2)}`,
-      '📋 Productos': venta.detalles.map(d => `${d.nombre} (x${d.cantidad})`).join(' • ')
-    }));
-
-    // Calcular totales por método de pago
-    const totalEfectivo = ventasFiltradas
-      .filter(v => v.metodoPago === 'efectivo')
-      .reduce((sum, v) => sum + v.total, 0);
-    
-    const totalTransferencia = ventasFiltradas
-      .filter(v => v.metodoPago === 'transferencia')
-      .reduce((sum, v) => sum + v.total, 0);
-
-    // Agregar filas de resumen con emojis
-    const resumenRows = [
-      {}, // Fila vacía para separación
-      {
-        '📅 Fecha': '📊 RESUMEN FINANCIERO',
-        '🕐 Hora': '',
-        '🏷️ Tipo': '',
-        '🪑 Mesa': '',
-        '💳 Método': '',
-        '💰 Total': '',
-        '📋 Productos': ''
-      },
-      {
-        '📅 Fecha': '💵 Total en Efectivo:',
-        '🕐 Hora': '',
-        '🏷️ Tipo': '',
-        '🪑 Mesa': '',
-        '💳 Método': '',
-        '💰 Total': `$${totalEfectivo.toFixed(2)}`,
-        '📋 Productos': ''
-      },
-      {
-        '📅 Fecha': '🏦 Total en Transferencia:',
-        '🕐 Hora': '',
-        '🏷️ Tipo': '',
-        '🪑 Mesa': '',
-        '💳 Método': '',
-        '💰 Total': `$${totalTransferencia.toFixed(2)}`,
-        '📋 Productos': ''
-      },
-      {
-        '📅 Fecha': '🎯 TOTAL GENERAL:',
-        '🕐 Hora': '',
-        '🏷️ Tipo': '',
-        '🪑 Mesa': '',
-        '💳 Método': '',
-        '💰 Total': `$${(totalEfectivo + totalTransferencia).toFixed(2)}`,
-        '📋 Productos': ''
-      }
-    ];
-
-    // Combinar datos principales con resumen
-    const allData = [...data, ...resumenRows];
-
-    // Crear hoja de cálculo
-    const ws = XLSX.utils.json_to_sheet(allData);
-
-    // Configurar estilos y formato
-    ws['!cols'] = [
-      { width: 20 }, // Fecha
-      { width: 12 }, // Hora
-      { width: 15 }, // Tipo
-      { width: 12 }, // Mesa
-      { width: 18 }, // Método
-      { width: 15 }, // Total
-      { width: 50 }  // Productos
-    ];
-
-    // Aplicar estilos a las filas de resumen
-    const lastRowIndex = allData.length - 1;
-    
-    // Estilo para el título del resumen
-    if (ws[`A${lastRowIndex - 3}`]) {
-      ws[`A${lastRowIndex - 3}`].s = {
-        font: { bold: true, color: { rgb: "FFFFFF" } },
-        fill: { fgColor: { rgb: "4472C4" } },
-        alignment: { horizontal: "center" }
-      };
+    if (ventasFiltradas.length === 0) {
+      alert('No hay ventas para exportar con los filtros actuales');
+      return;
     }
-
-    // Estilo para totales
-    for (let i = lastRowIndex - 2; i <= lastRowIndex; i++) {
-      if (ws[`A${i}`]) {
-        ws[`A${i}`].s = {
-          font: { bold: true, color: { rgb: "000000" } },
-          fill: { fgColor: { rgb: "E7E6E6" } }
-        };
-      }
-      if (ws[`F${i}`]) {
-        ws[`F${i}`].s = {
-          font: { bold: true, color: { rgb: "000000" } },
-          fill: { fgColor: { rgb: "E7E6E6" } }
-        };
-      }
-    }
-
-    // Estilo especial para el total general
-    if (ws[`A${lastRowIndex}`]) {
-      ws[`A${lastRowIndex}`].s = {
-        font: { bold: true, color: { rgb: "FFFFFF" } },
-        fill: { fgColor: { rgb: "70AD47" } },
-        alignment: { horizontal: "center" }
-      };
-    }
-    if (ws[`F${lastRowIndex}`]) {
-      ws[`F${lastRowIndex}`].s = {
-        font: { bold: true, color: { rgb: "FFFFFF" } },
-        fill: { fgColor: { rgb: "70AD47" } }
-      };
-    }
-
-    // Crear libro y exportar
-    const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, ws, '📊 Ventas');
-    
-    // Nombre del archivo con fecha y hora
-    const fecha = new Date().toLocaleDateString('es-ES', {
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit'
+    const hora = new Date().toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit' }).replace(':', '-');
+    exportarVentasExcel({
+      ventas: ventasFiltradas,
+      mesas,
+      tituloResumen: '📊 RESUMEN FINANCIERO',
+      nombreHoja: '📊 Ventas',
+      nombreArchivo: `📊 Ventas_${fechaArchivo()}_${hora}.xlsx`,
     });
-    const hora = new Date().toLocaleTimeString('es-ES', {
-      hour: '2-digit',
-      minute: '2-digit'
-    });
-    
-    XLSX.writeFile(wb, `📊 Ventas_${fecha}_${hora}.xlsx`);
   };
 
+  // "Hoy" y "Mes" exportan SIEMPRE el día/mes actual completo, respetando
+  // solo los filtros de método y tipo (antes dependían del período en pantalla).
+  const ventasParaExportar = () =>
+    filtrarVentas(todasLasVentas, { metodo: filtroMetodo, tipo: filtroTipo });
+
   const exportToExcelByDay = () => {
-    const today = new Date();
-    const todayStr = today.toISOString().split('T')[0];
-    
-    // Filtrar ventas solo del día actual
-    const ventasHoy = ventasFiltradas.filter(venta => 
-      new Date(venta.hora).toISOString().split('T')[0] === todayStr
-    );
+    const hoy = new Date();
+    const ventasHoy = ventasParaExportar().filter(v => isSameLocalDay(getFechaVenta(v)!, hoy));
 
     if (ventasHoy.length === 0) {
       alert('No hay ventas para exportar del día de hoy');
       return;
     }
 
-    exportVentasToExcel(ventasHoy, 'DIA');
+    exportarVentasExcel({
+      ventas: ventasHoy,
+      mesas,
+      tituloResumen: '📊 RESUMEN FINANCIERO - HOY',
+      nombreHoja: '📊 Ventas DIA',
+      nombreArchivo: `📊 Ventas_HOY_${fechaArchivo()}.xlsx`,
+    });
   };
 
   const exportToExcelByMonth = () => {
-    const today = new Date();
-    const currentMonth = today.getMonth();
-    const currentYear = today.getFullYear();
-    
-    // Filtrar ventas solo del mes actual
-    const ventasMes = ventasFiltradas.filter(venta => {
-      const ventaDate = new Date(venta.hora);
-      return ventaDate.getMonth() === currentMonth && ventaDate.getFullYear() === currentYear;
-    });
+    const ventasMes = filtrarVentas(ventasParaExportar(), { rango: getPeriodoRange('mes') });
 
     if (ventasMes.length === 0) {
       alert('No hay ventas para exportar del mes actual');
       return;
     }
 
-    exportVentasToExcel(ventasMes, 'MES');
-  };
-
-  const exportVentasToExcel = (ventasAExportar: Venta[], tipo: 'DIA' | 'MES') => {
-    // Preparar datos principales con emojis y formato mejorado
-    const data = ventasAExportar.map(venta => ({
-      '📅 Fecha': new Date(venta.hora).toLocaleDateString('es-ES', {
-        weekday: 'long',
-        year: 'numeric',
-        month: 'long',
-        day: 'numeric'
-      }),
-      '🕐 Hora': new Date(venta.hora).toLocaleTimeString('es-ES', {
-        hour: '2-digit',
-        minute: '2-digit'
-      }),
-      '🏷️ Tipo': venta.tipo === 'mesa' ? '🍽️ Mesa' : '📦 Para Llevar',
-      '🪑 Mesa': venta.mesaId ? `Mesa ${venta.mesaId.split('-')[1]}` : 'N/A',
-      '💳 Método': venta.metodoPago === 'efectivo' ? '💵 Efectivo' : '🏦 Transferencia',
-      '💰 Total': `$${venta.total.toFixed(2)}`,
-      '📋 Productos': venta.detalles.map(d => `${d.nombre} (x${d.cantidad})`).join(' • ')
-    }));
-
-    // Calcular totales por método de pago
-    const totalEfectivo = ventasAExportar
-      .filter(v => v.metodoPago === 'efectivo')
-      .reduce((sum, v) => sum + v.total, 0);
-    
-    const totalTransferencia = ventasAExportar
-      .filter(v => v.metodoPago === 'transferencia')
-      .reduce((sum, v) => sum + v.total, 0);
-
-    // Agregar filas de resumen con emojis
-    const resumenRows = [
-      {}, // Fila vacía para separación
-      {
-        '📅 Fecha': `📊 RESUMEN FINANCIERO - ${tipo === 'DIA' ? 'HOY' : 'MES ACTUAL'}`,
-        '🕐 Hora': '',
-        '🏷️ Tipo': '',
-        '🪑 Mesa': '',
-        '💳 Método': '',
-        '💰 Total': '',
-        '📋 Productos': ''
-      },
-      {
-        '📅 Fecha': '💵 Total en Efectivo:',
-        '🕐 Hora': '',
-        '🏷️ Tipo': '',
-        '🪑 Mesa': '',
-        '💳 Método': '',
-        '💰 Total': `$${totalEfectivo.toFixed(2)}`,
-        '📋 Productos': ''
-      },
-      {
-        '📅 Fecha': '🏦 Total en Transferencia:',
-        '🕐 Hora': '',
-        '🏷️ Tipo': '',
-        '🪑 Mesa': '',
-        '💳 Método': '',
-        '💰 Total': `$${totalTransferencia.toFixed(2)}`,
-        '📋 Productos': ''
-      },
-      {
-        '📅 Fecha': '🎯 TOTAL GENERAL:',
-        '🕐 Hora': '',
-        '🏷️ Tipo': '',
-        '🪑 Mesa': '',
-        '💳 Método': '',
-        '💰 Total': `$${(totalEfectivo + totalTransferencia).toFixed(2)}`,
-        '📋 Productos': ''
-      }
-    ];
-
-    // Combinar datos principales con resumen
-    const allData = [...data, ...resumenRows];
-
-    // Crear hoja de cálculo
-    const ws = XLSX.utils.json_to_sheet(allData);
-
-    // Configurar estilos y formato
-    ws['!cols'] = [
-      { width: 20 }, // Fecha
-      { width: 12 }, // Hora
-      { width: 15 }, // Tipo
-      { width: 12 }, // Mesa
-      { width: 18 }, // Método
-      { width: 15 }, // Total
-      { width: 50 }  // Productos
-    ];
-
-    // Aplicar estilos a las filas de resumen
-    const lastRowIndex = allData.length - 1;
-    
-    // Estilo para el título del resumen
-    if (ws[`A${lastRowIndex - 3}`]) {
-      ws[`A${lastRowIndex - 3}`].s = {
-        font: { bold: true, color: { rgb: "FFFFFF" } },
-        fill: { fgColor: { rgb: "4472C4" } },
-        alignment: { horizontal: "center" }
-      };
-    }
-
-    // Estilo para totales
-    for (let i = lastRowIndex - 2; i <= lastRowIndex; i++) {
-      if (ws[`A${i}`]) {
-        ws[`A${i}`].s = {
-          font: { bold: true, color: { rgb: "000000" } },
-          fill: { fgColor: { rgb: "E7E6E6" } }
-        };
-      }
-      if (ws[`F${i}`]) {
-        ws[`F${i}`].s = {
-          font: { bold: true, color: { rgb: "000000" } },
-          fill: { fgColor: { rgb: "E7E6E6" } }
-        };
-      }
-    }
-
-    // Estilo especial para el total general
-    if (ws[`A${lastRowIndex}`]) {
-      ws[`A${lastRowIndex}`].s = {
-        font: { bold: true, color: { rgb: "FFFFFF" } },
-        fill: { fgColor: { rgb: "70AD47" } },
-        alignment: { horizontal: "center" }
-      };
-    }
-    if (ws[`F${lastRowIndex}`]) {
-      ws[`F${lastRowIndex}`].s = {
-        font: { bold: true, color: { rgb: "FFFFFF" } },
-        fill: { fgColor: { rgb: "70AD47" } }
-      };
-    }
-
-    // Crear libro y exportar
-    const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, ws, `📊 Ventas ${tipo}`);
-    
-    // Nombre del archivo con fecha y tipo
-    const fecha = new Date().toLocaleDateString('es-ES', {
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit'
+    exportarVentasExcel({
+      ventas: ventasMes,
+      mesas,
+      tituloResumen: '📊 RESUMEN FINANCIERO - MES ACTUAL',
+      nombreHoja: '📊 Ventas MES',
+      nombreArchivo: `📊 Ventas_MES_${fechaArchivo().slice(0, 7)}.xlsx`,
     });
-    
-    const nombreArchivo = tipo === 'DIA' 
-      ? `📊 Ventas_HOY_${fecha}.xlsx`
-      : `📊 Ventas_MES_${fecha.substring(3)}.xlsx`;
-    
-    XLSX.writeFile(wb, nombreArchivo);
   };
 
-  const totalVentas = ventasFiltradas.reduce((sum, venta) => sum + venta.total, 0);
+  const totalVentas = useMemo(() => calcularTotales(ventasFiltradas).total, [ventasFiltradas]);
 
   return (
     <div className="space-y-6 sm:space-y-8">
@@ -682,9 +267,9 @@ const Ventas: React.FC = () => {
                 }`}
               >
                 <span className="flex items-center space-x-1 sm:space-x-2">
-                  <span>{getPeriodoIcon()}</span>
-                  <span className="hidden sm:inline">{periodo === 'dia' ? 'Día' : periodo === 'semana' ? 'Semana' : 'Mes'}</span>
-                  <span className="sm:hidden">{periodo === 'dia' ? 'D' : periodo === 'semana' ? 'S' : 'M'}</span>
+                  <span>{getPeriodoIcon(periodo)}</span>
+                  <span className="hidden sm:inline">{PERIODOS[periodo].label}</span>
+                  <span className="sm:hidden">{PERIODOS[periodo].corto}</span>
                 </span>
               </button>
             ))}
@@ -725,7 +310,7 @@ const Ventas: React.FC = () => {
             </label>
             <select
               value={filtroMetodo}
-              onChange={(e) => setFiltroMetodo(e.target.value as 'todos' | 'efectivo' | 'transferencia')}
+              onChange={(e) => setFiltroMetodo(e.target.value as FiltroMetodo)}
               className="input-field w-full text-xs sm:text-sm"
             >
               <option value="todos">🔄 Todos los métodos</option>
@@ -740,7 +325,7 @@ const Ventas: React.FC = () => {
             </label>
             <select
               value={filtroTipo}
-              onChange={(e) => setFiltroTipo(e.target.value as 'todos' | 'mesa' | 'para_llevar')}
+              onChange={(e) => setFiltroTipo(e.target.value as FiltroTipo)}
               className="input-field w-full text-xs sm:text-sm"
             >
               <option value="todos">🔄 Todos los tipos</option>
@@ -757,6 +342,7 @@ const Ventas: React.FC = () => {
               onClick={() => {
                 setFiltroFecha('');
                 setFiltroTipo('todos');
+                setFiltroMetodo('todos');
                 handlePeriodoChange('dia');
               }}
               className="w-full px-3 sm:px-4 py-2 bg-gray-600 hover:bg-gray-700 text-white rounded-lg transition-all font-medium border border-gray-500 hover:border-gray-600 shadow-lg text-sm"
@@ -841,7 +427,7 @@ const Ventas: React.FC = () => {
                         ? 'bg-blue-600 bg-opacity-20 text-blue-400 border border-blue-600'
                         : 'bg-purple-600 bg-opacity-20 text-purple-400 border border-purple-600'
                     }`}>
-                      {venta.tipo === 'mesa' ? `Mesa ${venta.mesaId?.split('-')[1] || ''}` : '📦 Para Llevar'}
+                      {venta.tipo === 'mesa' ? getMesaLabel(venta, mesas) : '📦 Para Llevar'}
                     </span>
                   </td>
                   <td className="px-3 sm:px-6 py-2 sm:py-4 whitespace-nowrap">
@@ -889,7 +475,7 @@ const Ventas: React.FC = () => {
                         whileHover={{ scale: 1.05 }}
                         whileTap={{ scale: 0.95 }}
                         transition={{ duration: 0.1 }}
-                        onClick={() => handleDelete(venta.id, venta.tipo)}
+                        onClick={() => handleDelete(venta.id)}
                         className="p-1.5 sm:p-2 bg-red-600 hover:bg-red-700 text-white rounded-lg transition-colors"
                         title="Eliminar venta"
                       >

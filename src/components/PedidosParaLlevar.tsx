@@ -3,16 +3,17 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { Plus, Minus, ShoppingCart, Search, X } from 'lucide-react';
 import { useStore } from '../store/useStore';
 import { Producto, PedidoItem } from '../types';
-import { addVenta } from '../services/firebase';
+import { addVenta, descontarStockPedido } from '../services/firebase';
 import RemitoModal from './RemitoModal';
 
 const PedidosParaLlevar: React.FC = () => {
-  const { productos, addVenta: addVentaStore } = useStore();
+  const { productos, addVenta: addVentaStore, setProductoStock } = useStore();
   const [pedido, setPedido] = useState<PedidoItem[]>([]);
   const [metodoPago, setMetodoPago] = useState<'efectivo' | 'transferencia'>('efectivo');
   const [searchTerm, setSearchTerm] = useState('');
   const [isAddingProduct, setIsAddingProduct] = useState(false);
   const [showRemito, setShowRemito] = useState(false);
+  const [isSubmitting, setIsSubmitting] = useState(false);
 
   // Filtrar productos por término de búsqueda
   const productosFiltrados = useMemo(() => {
@@ -83,26 +84,14 @@ const PedidosParaLlevar: React.FC = () => {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSubmitting) return; // evita registrar la venta dos veces
     if (pedido.length === 0) {
       alert('Agrega al menos un producto al pedido');
       return;
     }
 
+    setIsSubmitting(true);
     try {
-      // Descontar stock de productos
-      console.log('📦 Descontando stock de productos...');
-      const { updateProductoStock } = await import('../services/firebase');
-      
-      for (const item of pedido) {
-        try {
-          await updateProductoStock(item.productoId, item.cantidad);
-          console.log(`✅ Stock actualizado para ${item.nombre}: -${item.cantidad}`);
-        } catch (error) {
-          console.warn(`⚠️ Error actualizando stock para ${item.nombre}:`, error);
-        }
-      }
-
-      // Crear venta directamente (no pedido para llevar)
       const ventaData = {
         tipo: 'para_llevar' as const,
         detalles: pedido,
@@ -111,24 +100,21 @@ const PedidosParaLlevar: React.FC = () => {
         hora: new Date()
       };
 
-      console.log('📝 Creando venta para llevar:', ventaData);
-
-      // Guardar como venta directamente
+      // Primero se registra la venta; el stock se descuenta después
       const docRef = await addVenta(ventaData);
-      const ventaCompleta = { id: docRef.id, ...ventaData };
-      
-      console.log('💾 Guardando en store:', ventaCompleta);
-      addVentaStore(ventaCompleta);
-      
-      console.log('✅ Venta para llevar creada directamente:', docRef.id);
-      
-      // Limpiar el pedido
+      addVentaStore({ id: docRef.id, ...ventaData });
+
+      const stocks = await descontarStockPedido(pedido);
+      stocks.forEach(({ productoId, stock }) => setProductoStock(productoId, stock));
+
       setPedido([]);
       setMetodoPago('efectivo');
       alert('✅ Pedido completado exitosamente y registrado en ventas');
     } catch (error) {
       console.error('Error saving pedido:', error);
       alert('Error al guardar el pedido');
+    } finally {
+      setIsSubmitting(false);
     }
   };
 
@@ -350,9 +336,11 @@ const PedidosParaLlevar: React.FC = () => {
                     whileHover={{ scale: 1.02 }}
                     whileTap={{ scale: 0.98 }}
                     onClick={handleSubmit}
-                    className="w-full btn-primary py-4 text-lg font-semibold"
+                    disabled={isSubmitting}
+                    aria-busy={isSubmitting}
+                    className="w-full btn-primary py-4 text-lg font-semibold disabled:opacity-60 disabled:cursor-not-allowed"
                   >
-                    💾 Guardar Pedido Para Llevar
+                    {isSubmitting ? '⏳ Guardando...' : '💾 Guardar Pedido Para Llevar'}
                   </motion.button>
                 </div>
               </div>

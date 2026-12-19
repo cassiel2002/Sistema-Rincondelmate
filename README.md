@@ -135,6 +135,21 @@ npm run build
 - **Animaciones fluidas** para mejor UX
 - **Estado global** centralizado con Zustand
 
+## Fechas y zona horaria (importante)
+
+Los reportes agrupan las ventas por día en la **hora local del dispositivo**
+(Argentina, UTC-3). Para filtrar o agrupar por fecha usá siempre las funciones de
+`src/utils/dates.ts` (`toLocalDateKey`, `getPeriodoRange`, `isSameLocalDay`).
+No uses `fecha.toISOString().split('T')[0]` ni `new Date('YYYY-MM-DD')`: trabajan
+en UTC y hacen que las ventas de después de las 21:00 caigan en el día siguiente.
+
+## Tests
+
+```bash
+npm test          # tests unitarios (Vitest), corren en hora de Argentina
+npm run typecheck # chequeo de tipos
+```
+
 ## Próximas Mejoras
 
 - [ ] Reportes avanzados y gráficos

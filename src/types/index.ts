@@ -44,6 +44,8 @@ export interface Venta {
   metodoPago: 'efectivo' | 'transferencia';
   hora: Date;
   mesaId?: string;
+  /** Número visible de la mesa al momento de la venta (ventas nuevas). */
+  numeroMesa?: number;
 }
 
 export interface User {

@@ -1,16 +1,14 @@
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect } from 'react';
 import { onAuthStateChanged } from 'firebase/auth';
 import { auth } from './config/firebase';
 import { useStore } from './store/useStore';
-import { socketService } from './services/socket';
-import { 
-  getProductos, 
-  getVentas, 
-  getPedidosParaLlevar,
+import {
   subscribeMesas,
-  subscribePedidosParaLlevar
+  subscribePedidosParaLlevar,
+  subscribeProductos,
+  subscribeVentas
 } from './services/firebase';
-import { PedidoParaLlevar } from './types';
+import { msUntilNextMidnight } from './utils/dates';
 
 // Components
 import Login from './components/Login';
@@ -22,28 +20,25 @@ import CalculadoraCostos from './components/CalculadoraCostos';
 import Ventas from './components/Ventas';
 
 function App() {
-  const { 
-    user, 
-    setUser, 
-    setMesas, 
-    setProductos, 
+  const {
+    user,
+    setUser,
+    setMesas,
+    setProductos,
     setVentas,
     setPedidosParaLlevar,
     updateTotales
   } = useStore();
-  
+
   const [currentPage, setCurrentPage] = useState('dashboard');
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, (user) => {
-      if (user) {
-        setUser({ uid: user.uid, email: user.email! });
-        loadInitialData();
-        setupSocketConnection();
+    const unsubscribe = onAuthStateChanged(auth, (firebaseUser) => {
+      if (firebaseUser) {
+        setUser({ uid: firebaseUser.uid, email: firebaseUser.email ?? '' });
       } else {
         setUser(null);
-        socketService.disconnect();
       }
       setLoading(false);
     });
@@ -51,39 +46,37 @@ function App() {
     return () => unsubscribe();
   }, [setUser]);
 
-  const loadInitialData = async () => {
-    try {
-      // Load productos, ventas y pedidos para llevar
-      const [productos, ventas, pedidosParaLlevar] = await Promise.all([
-        getProductos(),
-        getVentas(),
-        getPedidosParaLlevar()
-      ]);
-      
-      setProductos(productos);
-      setVentas(ventas);
-      setPedidosParaLlevar(pedidosParaLlevar);
-      updateTotales();
+  // Suscripciones en tiempo real mientras haya sesión. Se cancelan al cerrar
+  // sesión (antes se acumulaban listeners en cada login).
+  const uid = user?.uid;
+  useEffect(() => {
+    if (!uid) return;
 
-      // Subscribe to mesas real-time updates
-      subscribeMesas((mesas) => {
-        setMesas(mesas);
-      });
+    const onError = (error: Error) => console.error('Error en suscripción de Firebase:', error);
+    const unsubs = [
+      subscribeProductos(setProductos, onError),
+      subscribeVentas(setVentas, onError),
+      subscribeMesas(setMesas),
+      subscribePedidosParaLlevar(setPedidosParaLlevar)
+    ];
 
-      // Subscribe to pedidos para llevar real-time updates
-      subscribePedidosParaLlevar((pedidos: PedidoParaLlevar[]) => {
-        setPedidosParaLlevar(pedidos);
-        updateTotales(); // Actualizar totales cuando cambien los pedidos para llevar
-      });
-    } catch (error) {
-      console.error('Error loading initial data:', error);
-    }
-  };
+    return () => unsubs.forEach(unsub => unsub());
+  }, [uid, setProductos, setVentas, setMesas, setPedidosParaLlevar]);
 
-  const setupSocketConnection = () => {
-    // Comentado temporalmente hasta que se configure el servidor Socket.io
-    // socketService.connect();
-  };
+  // Recalcular "Total vendido hoy" al pasar la medianoche, aunque la app
+  // quede abierta toda la noche.
+  useEffect(() => {
+    if (!uid) return;
+    let timer: number;
+    const programar = () => {
+      timer = window.setTimeout(() => {
+        updateTotales();
+        programar();
+      }, msUntilNextMidnight());
+    };
+    programar();
+    return () => window.clearTimeout(timer);
+  }, [uid, updateTotales]);
 
   if (loading) {
     return (

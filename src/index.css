@@ -914,3 +914,54 @@ body {
     margin-top: 1mm !important;
   }
 }
+
+/* ============================================
+   Tarjetas de mesa: feedback de hover/press
+   - Solo transform/sombra/colores (no layout) para que sea fluido en tablets.
+   - El hover solo aplica con mouse; en pantallas táctiles no queda "pegado".
+   ============================================ */
+.mesa-card {
+  transition:
+    background-color 280ms ease,
+    border-color 280ms ease,
+    box-shadow 200ms cubic-bezier(0.23, 1, 0.32, 1),
+    transform 200ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .mesa-card:hover {
+    transform: translateY(-3px);
+    box-shadow: 0 14px 28px -12px rgba(0, 0, 0, 0.55);
+  }
+}
+
+.mesa-card button {
+  transition: background-color 160ms ease, color 160ms ease, border-color 160ms ease, transform 120ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.mesa-card button:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+/* Mesa guardando: respiración suave en lugar de parpadeo */
+.mesa-card--busy {
+  animation: mesa-busy 1.2s ease-in-out infinite;
+}
+
+@keyframes mesa-busy {
+  50% { opacity: 0.85; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mesa-card,
+  .mesa-card button {
+    transition: background-color 200ms ease, border-color 200ms ease;
+  }
+  .mesa-card:hover,
+  .mesa-card button:active {
+    transform: none;
+  }
+  .mesa-card--busy {
+    animation: none;
+  }
+}

@@ -17,7 +17,7 @@ const Login: React.FC = () => {
 
     try {
       await signInWithEmailAndPassword(auth, email, password);
-    } catch (error: any) {
+    } catch {
       setError('Credenciales incorrectas. Intenta nuevamente.');
     } finally {
       setLoading(false);

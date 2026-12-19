@@ -1,5 +1,7 @@
 import { create } from 'zustand';
 import { AppState, Mesa, Producto, Venta, PedidoParaLlevar, User } from '../types';
+import { getPeriodoRange, isWithinRange } from '../utils/dates';
+import { calcularTotales, getFechaVenta } from '../utils/ventas';
 
 interface StoreActions {
   setUser: (user: User | null) => void;
@@ -11,6 +13,7 @@ interface StoreActions {
   addProducto: (producto: Producto) => void;
   updateProducto: (producto: Producto) => void;
   deleteProducto: (id: string) => void;
+  setProductoStock: (id: string, stock: number) => void;
   setVentas: (ventas: Venta[]) => void;
   addVenta: (venta: Venta) => void;
   updateVenta: (venta: Venta) => void;
@@ -37,7 +40,9 @@ export const useStore = create<AppState & StoreActions>((set, get) => ({
   setMesas: (mesas) => set({ mesas }),
   
   addMesa: (mesa) => set((state) => ({
-    mesas: [...state.mesas, mesa]
+    mesas: state.mesas.some(m => m.id === mesa.id)
+      ? state.mesas.map(m => m.id === mesa.id ? mesa : m)
+      : [...state.mesas, mesa]
   })),
   
   updateMesa: (mesa) => set((state) => ({
@@ -50,8 +55,12 @@ export const useStore = create<AppState & StoreActions>((set, get) => ({
   
   setProductos: (productos) => set({ productos }),
   
+  // Upsert: con las suscripciones en tiempo real el documento puede llegar
+  // antes que la confirmación local, y no debe quedar duplicado.
   addProducto: (producto) => set((state) => ({
-    productos: [...state.productos, producto]
+    productos: state.productos.some(p => p.id === producto.id)
+      ? state.productos.map(p => p.id === producto.id ? producto : p)
+      : [...state.productos, producto]
   })),
   
   updateProducto: (producto) => set((state) => ({
@@ -62,6 +71,10 @@ export const useStore = create<AppState & StoreActions>((set, get) => ({
     productos: state.productos.filter(p => p.id !== id)
   })),
   
+  setProductoStock: (id, stock) => set((state) => ({
+    productos: state.productos.map(p => p.id === id ? { ...p, stock } : p)
+  })),
+
   setVentas: (ventas) => {
     set({ ventas });
     get().updateTotales();
@@ -69,13 +82,15 @@ export const useStore = create<AppState & StoreActions>((set, get) => ({
   
   addVenta: (venta) => {
     // Validar que la venta tenga una fecha válida
-    if (!venta.hora || isNaN(new Date(venta.hora).getTime())) {
-      console.error('❌ Intento de agregar venta con fecha inválida:', venta);
+    if (!getFechaVenta(venta)) {
+      console.error('Intento de agregar venta con fecha inválida:', venta);
       return;
     }
-    
-    console.log('✅ Agregando venta al store:', venta);
-    set((state) => ({ ventas: [...state.ventas, venta] }));
+    set((state) => ({
+      ventas: state.ventas.some(v => v.id === venta.id)
+        ? state.ventas.map(v => v.id === venta.id ? venta : v)
+        : [...state.ventas, venta]
+    }));
     get().updateTotales();
   },
   
@@ -120,61 +135,13 @@ export const useStore = create<AppState & StoreActions>((set, get) => ({
   },
   
   updateTotales: () => {
-    const { ventas } = get();
-    
-    // Obtener la fecha de hoy en formato local
-    const now = new Date();
-    const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
-    const todayEnd = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999);
-    
-    console.log('📊 Calculando totales del día:', {
-      todayStart: todayStart.toISOString(),
-      todayEnd: todayEnd.toISOString(),
-      totalVentas: ventas.length
+    // Totales del día en HORA LOCAL (00:00 a 23:59:59.999)
+    const hoy = getPeriodoRange('dia');
+    const ventasHoy = get().ventas.filter(v => {
+      const fecha = getFechaVenta(v);
+      return fecha !== null && isWithinRange(fecha, hoy);
     });
-    
-    const ventasHoy = ventas.filter(v => {
-      // Asegurarse de que v.hora sea un objeto Date válido
-      let ventaDate: Date;
-      
-      if (v.hora instanceof Date) {
-        ventaDate = v.hora;
-      } else if (typeof v.hora === 'string') {
-        ventaDate = new Date(v.hora);
-      } else if (v.hora && typeof v.hora === 'object' && 'toDate' in v.hora) {
-        // Es un Timestamp de Firestore
-        ventaDate = (v.hora as any).toDate();
-      } else if (v.hora && typeof v.hora === 'object' && 'seconds' in v.hora) {
-        // Es un objeto con seconds (formato Firestore serializado)
-        ventaDate = new Date((v.hora as any).seconds * 1000);
-      } else {
-        console.warn('⚠️ Formato de fecha no reconocido:', v.hora);
-        return false;
-      }
-      
-      // Verificar que la fecha sea válida
-      if (isNaN(ventaDate.getTime())) {
-        console.warn('⚠️ Fecha inválida para venta:', v.id, v.hora);
-        return false;
-      }
-      
-      const isToday = ventaDate >= todayStart && ventaDate <= todayEnd;
-      
-      return isToday;
-    });
-    
-    console.log('📊 Ventas de hoy encontradas:', ventasHoy.length);
-    
-    const totalVendidoHoy = ventasHoy.reduce((sum, v) => sum + (v.total || 0), 0);
-    const totalEfectivo = ventasHoy
-      .filter(v => v.metodoPago === 'efectivo')
-      .reduce((sum, v) => sum + (v.total || 0), 0);
-    const totalTransferencia = ventasHoy
-      .filter(v => v.metodoPago === 'transferencia')
-      .reduce((sum, v) => sum + (v.total || 0), 0);
-    
-    console.log('💰 Totales calculados:', { totalVendidoHoy, totalEfectivo, totalTransferencia });
-    
-    set({ totalVendidoHoy, totalEfectivo, totalTransferencia });
+    const { total, efectivo, transferencia } = calcularTotales(ventasHoy);
+    set({ totalVendidoHoy: total, totalEfectivo: efectivo, totalTransferencia: transferencia });
   }
 }));

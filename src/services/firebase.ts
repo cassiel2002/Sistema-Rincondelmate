@@ -3,17 +3,18 @@ import {
   doc,
   getDocs,
   addDoc,
-  setDoc,
   updateDoc,
   deleteDoc,
   onSnapshot,
   query,
   orderBy,
   Timestamp,
-  getDoc
+  runTransaction,
+  writeBatch,
+  deleteField
 } from 'firebase/firestore';
 import { db } from '../config/firebase';
-import { Mesa, Producto, Venta, PedidoParaLlevar } from '../types';
+import { Mesa, Producto, Venta, PedidoParaLlevar, PedidoItem } from '../types';
 
 export const mesasCollection = collection(db, 'mesas');
 export const productosCollection = collection(db, 'productos');
@@ -48,7 +49,7 @@ export const updateMesa = async (mesa: Mesa) => {
   const mesaRef = doc(db, 'mesas', mesa.id);
   
   // Filtrar campos undefined para evitar errores de Firebase
-  const mesaData: any = {
+  const mesaData: any = { // eslint-disable-line @typescript-eslint/no-explicit-any
     numeroMesa: mesa.numeroMesa,
     estado: mesa.estado,
     pedido: mesa.pedido,
@@ -118,22 +119,48 @@ export const updateProducto = async (producto: Producto) => {
   await updateDoc(productoRef, productoData);
 };
 
-// Función para actualizar stock de productos
-export const updateProductoStock = async (productoId: string, cantidadVendida: number) => {
+/**
+ * Descuenta (cantidad > 0) o devuelve (cantidad < 0) stock de forma atómica.
+ * Se usa una transacción para que dos ventas simultáneas desde distintos
+ * dispositivos no se pisen (antes era leer y luego escribir por separado).
+ * Devuelve el stock resultante, o null si el producto no existe.
+ */
+export const updateProductoStock = async (productoId: string, cantidadVendida: number): Promise<number | null> => {
   const productoRef = doc(db, 'productos', productoId);
-  const productoDoc = await getDoc(productoRef);
-  
-  if (productoDoc.exists()) {
+  return runTransaction(db, async (tx) => {
+    const productoDoc = await tx.get(productoRef);
+    if (!productoDoc.exists()) return null;
     const data = productoDoc.data() as Producto;
-    const nuevoStock = Math.max(0, (data.stock || 0) - cantidadVendida);
-    
-    await updateDoc(productoRef, {
-      stock: nuevoStock
-    });
-  }
+    const nuevoStock = Math.max(0, (Number(data.stock) || 0) - cantidadVendida);
+    tx.update(productoRef, { stock: nuevoStock });
+    return nuevoStock;
+  });
 };
 
+/**
+ * Descuenta el stock de todos los items de un pedido. Un error en un producto
+ * no frena al resto (la venta ya está registrada). Devuelve el stock nuevo de
+ * cada producto actualizado, para reflejarlo en pantalla sin recargar.
+ */
+export const descontarStockPedido = async (items: PedidoItem[]): Promise<Array<{ productoId: string; stock: number }>> => {
+  const cantidades = new Map<string, number>();
+  items.forEach(item => cantidades.set(item.productoId, (cantidades.get(item.productoId) || 0) + item.cantidad));
 
+  const resultados = await Promise.allSettled(
+    [...cantidades].map(async ([productoId, cantidad]) => {
+      const stock = await updateProductoStock(productoId, cantidad);
+      return stock === null ? null : { productoId, stock };
+    })
+  );
+
+  return resultados.flatMap(r => {
+    if (r.status === 'rejected') {
+      console.warn('No se pudo actualizar el stock de un producto:', r.reason);
+      return [];
+    }
+    return r.value ? [r.value] : [];
+  });
+};
 
 export const deleteProducto = async (id: string) => {
   const productoRef = doc(db, 'productos', id);
@@ -154,19 +181,67 @@ export const getVentas = async (): Promise<Venta[]> => {
   });
 };
 
+/** Firestore rechaza campos `undefined`: se eliminan antes de guardar. */
+const ventaToFirestore = (venta: Omit<Venta, 'id'> | Venta) => {
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars
+  const { id: _id, ...resto } = venta as Venta;
+  const data: Record<string, any> = { ...resto, hora: Timestamp.fromDate(venta.hora) }; // eslint-disable-line @typescript-eslint/no-explicit-any
+  Object.keys(data).forEach(key => data[key] === undefined && delete data[key]);
+  return data;
+};
+
+const docToVenta = (id: string, data: Record<string, any>): Venta => ({ // eslint-disable-line @typescript-eslint/no-explicit-any
+  id,
+  ...data,
+  hora: data.hora?.toDate ? data.hora.toDate() : data.hora
+} as Venta);
+
+/**
+ * Ventas en tiempo real (misma cantidad de lecturas iniciales que getVentas,
+ * y después solo se cobran los cambios). Así los totales se actualizan en
+ * todos los dispositivos sin recargar.
+ */
+export const subscribeVentas = (callback: (ventas: Venta[]) => void, onError?: (e: Error) => void) => {
+  const q = query(ventasCollection, orderBy('hora', 'desc'));
+  return onSnapshot(q, (snapshot) => {
+    callback(snapshot.docs.map(d => docToVenta(d.id, d.data())));
+  }, onError);
+};
+
+export const subscribeProductos = (callback: (productos: Producto[]) => void, onError?: (e: Error) => void) => {
+  return onSnapshot(productosCollection, (snapshot) => {
+    callback(snapshot.docs.map(d => ({ id: d.id, ...d.data() } as Producto)));
+  }, onError);
+};
+
 export const addVenta = async (venta: Omit<Venta, 'id'>) => {
-  return await addDoc(ventasCollection, {
-    ...venta,
-    hora: Timestamp.fromDate(venta.hora)
-  });
+  return await addDoc(ventasCollection, ventaToFirestore(venta));
 };
 
 export const updateVenta = async (venta: Venta) => {
   const ventaRef = doc(db, 'ventas', venta.id);
-  await updateDoc(ventaRef, {
-    ...venta,
-    hora: Timestamp.fromDate(venta.hora)
+  await updateDoc(ventaRef, ventaToFirestore(venta));
+};
+
+/**
+ * Registra la venta de una mesa y la libera en UNA sola escritura atómica.
+ * Antes eran dos pasos: si fallaba el segundo, la venta quedaba creada con la
+ * mesa todavía ocupada y al reintentar se duplicaba la venta.
+ */
+export const registrarVentaYLiberarMesa = async (mesa: Mesa, venta: Omit<Venta, 'id'>): Promise<string> => {
+  const batch = writeBatch(db);
+  const ventaRef = doc(ventasCollection);
+  batch.set(ventaRef, ventaToFirestore(venta));
+  batch.update(doc(db, 'mesas', mesa.id), {
+    estado: 'libre',
+    pedido: [],
+    total: 0,
+    nombreCliente: null,
+    metodoPago: deleteField(),
+    hora: deleteField()
   });
+  await batch.commit();
+  return ventaRef.id;
 };
 
 export const deleteVenta = async (id: string) => {
