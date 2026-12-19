@@ -150,6 +150,14 @@ npm test          # tests unitarios (Vitest), corren en hora de Argentina
 npm run typecheck # chequeo de tipos
 ```
 
+## Deploy automático a Hostinger
+
+Cada push a `main` corre `.github/workflows/deploy-hostinger.yml`: instala, chequea
+tipos, corre los tests, compila y sube `dist/` por FTP a `public_html/GestionMate/`.
+Si algo falla no se sube nada. Los datos (FTP y Firebase) van como *secrets* del repo
+en GitHub > Settings > Secrets and variables > Actions; nunca en el código.
+También se puede lanzar a mano desde la pestaña Actions ("Run workflow").
+
 ## Próximas Mejoras
 
 - [ ] Reportes avanzados y gráficos
