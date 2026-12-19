@@ -335,7 +335,6 @@ export const recetasCollection = collection(db, 'recetas_costos');
 // Cache local para evitar lecturas innecesarias
 const RECETAS_CACHE_KEY = 'recetas_costos_cache';
 const RECETAS_CACHE_TIMESTAMP_KEY = 'recetas_costos_cache_timestamp';
-const CACHE_DURATION = 1000 * 60 * 60; // 1 hora de cache válido
 
 // Función para obtener recetas del cache
 const getRecetasFromCache = (): RecetaCostos[] | null => {
@@ -343,12 +342,9 @@ const getRecetasFromCache = (): RecetaCostos[] | null => {
     const cached = localStorage.getItem(RECETAS_CACHE_KEY);
     const timestamp = localStorage.getItem(RECETAS_CACHE_TIMESTAMP_KEY);
     
+    // Respaldo sin vencimiento: solo se usa cuando Firebase no responde
     if (cached && timestamp) {
-      const cacheAge = Date.now() - parseInt(timestamp);
-      if (cacheAge < CACHE_DURATION) {
-        console.log('📦 Usando recetas desde cache local');
-        return JSON.parse(cached);
-      }
+      return JSON.parse(cached);
     }
   } catch (error) {
     console.error('Error leyendo cache de recetas:', error);
@@ -361,33 +357,48 @@ const saveRecetasToCache = (recetas: RecetaCostos[]) => {
   try {
     localStorage.setItem(RECETAS_CACHE_KEY, JSON.stringify(recetas));
     localStorage.setItem(RECETAS_CACHE_TIMESTAMP_KEY, Date.now().toString());
-    console.log('💾 Recetas guardadas en cache local');
   } catch (error) {
     console.error('Error guardando cache de recetas:', error);
   }
 };
 
-// Obtener todas las recetas (con cache)
-export const getRecetasCostos = async (forceRefresh = false): Promise<RecetaCostos[]> => {
-  // Intentar usar cache primero (si no se fuerza refresh)
-  if (!forceRefresh) {
+/**
+ * Obtiene las recetas SIEMPRE desde Firebase (fuente de verdad).
+ * El cache local solo se usa como respaldo si no hay conexión. Antes se
+ * usaba el cache durante 1 hora: otro dispositivo veía recetas viejas y, al
+ * editarlas, pisaba los cambios más nuevos (parecía que "no se guardaban").
+ * `forceRefresh` se mantiene por compatibilidad.
+ */
+// eslint-disable-next-line @typescript-eslint/no-unused-vars
+export const getRecetasCostos = async (_forceRefresh = false): Promise<RecetaCostos[]> => {
+  try {
+    const snapshot = await getDocs(recetasCollection);
+    const recetas = snapshot.docs.map(d => {
+      const data = d.data();
+      return {
+        id: d.id,
+        ...data,
+        insumos: Array.isArray(data.insumos) ? data.insumos : [],
+        updatedAt: data.updatedAt?.toDate ? data.updatedAt.toDate() : undefined
+      } as RecetaCostos;
+    });
+    saveRecetasToCache(recetas);
+    return recetas;
+  } catch (error) {
     const cached = getRecetasFromCache();
     if (cached) {
+      console.warn('Sin conexión con Firebase: mostrando recetas guardadas en este dispositivo', error);
       return cached;
     }
+    throw error;
   }
-  
-  console.log('🔄 Cargando recetas desde Firebase...');
-  const snapshot = await getDocs(recetasCollection);
-  const recetas = snapshot.docs.map(doc => ({
-    id: doc.id,
-    ...doc.data()
-  } as RecetaCostos));
-  
-  // Guardar en cache
-  saveRecetasToCache(recetas);
-  
-  return recetas;
+};
+
+/** Actualiza el respaldo local de una receta (para el modo sin conexión). */
+const upsertRecetaEnCache = (receta: RecetaCostos) => {
+  const actuales = getRecetasFromCache() ?? [];
+  const existe = actuales.some(r => r.id === receta.id);
+  saveRecetasToCache(existe ? actuales.map(r => (r.id === receta.id ? receta : r)) : [...actuales, receta]);
 };
 
 // Agregar nueva receta
@@ -396,10 +407,7 @@ export const addRecetaCostos = async (receta: Omit<RecetaCostos, 'id'>): Promise
     ...receta,
     updatedAt: Timestamp.now()
   });
-  
-  // Invalidar cache
-  localStorage.removeItem(RECETAS_CACHE_TIMESTAMP_KEY);
-  
+  upsertRecetaEnCache({ ...receta, id: docRef.id });
   return docRef.id;
 };
 
@@ -412,23 +420,19 @@ export const updateRecetaCostos = async (receta: RecetaCostos): Promise<void> =>
     configuracion: receta.configuracion,
     updatedAt: Timestamp.now()
   });
-  
-  // Invalidar cache
-  localStorage.removeItem(RECETAS_CACHE_TIMESTAMP_KEY);
+  upsertRecetaEnCache(receta);
 };
 
 // Eliminar receta
 export const deleteRecetaCostos = async (id: string): Promise<void> => {
   const recetaRef = doc(db, 'recetas_costos', id);
   await deleteDoc(recetaRef);
-  
-  // Invalidar cache
-  localStorage.removeItem(RECETAS_CACHE_TIMESTAMP_KEY);
+  const actuales = getRecetasFromCache();
+  if (actuales) saveRecetasToCache(actuales.filter(r => r.id !== id));
 };
 
 // Limpiar cache de recetas (útil para forzar recarga)
 export const clearRecetasCache = () => {
   localStorage.removeItem(RECETAS_CACHE_KEY);
   localStorage.removeItem(RECETAS_CACHE_TIMESTAMP_KEY);
-  console.log('🗑️ Cache de recetas limpiado');
 };

@@ -46,11 +46,10 @@ body {
   body {
     font-size: 13px;
     line-height: 1.4;
-    /* Reducir animaciones en móviles para mejor rendimiento */
-    -webkit-transform: translateZ(0);
-    transform: translateZ(0);
-    -webkit-backface-visibility: hidden;
-    backface-visibility: hidden;
+    /* Nota: NO usar transform en body. Un transform en un ancestro hace que
+       los elementos position:fixed (modales, barras inferiores) se ubiquen
+       respecto del documento y no de la pantalla: en el celular los modales
+       aparecían arriba de todo, fuera de la vista, si se había hecho scroll. */
   }
   
   .card {
@@ -964,4 +963,92 @@ body {
   .mesa-card--busy {
     animation: none;
   }
+}
+
+/* ============================================
+   Carga de pedidos en el celular
+   ============================================ */
+
+/* Hoja de pedido: pantalla completa en el celular, ventana en escritorio */
+.pedido-sheet {
+  height: 100vh;
+  height: 100dvh; /* respeta la barra del navegador en iOS/Android */
+  max-height: 100dvh;
+}
+@media (min-width: 640px) {
+  .pedido-sheet {
+    height: auto;
+    max-height: 90vh;
+  }
+}
+
+/* Barra inferior: respeta el área segura del iPhone */
+.pedido-sheet__footer,
+.mobile-action-bar {
+  padding-bottom: max(12px, env(safe-area-inset-bottom));
+}
+
+/* Los estilos globales de botón en móvil (ancho 100%, margen) no aplican en barras */
+.pedido-sheet__footer .btn-primary,
+.pedido-sheet__footer .btn-secondary,
+.mobile-action-bar .btn-primary {
+  width: auto;
+  margin-bottom: 0;
+  font-size: 1rem;
+  padding: 0.75rem 1.25rem;
+  border-radius: 0.75rem;
+}
+
+/* Botones +/− de cantidad: 44 px, tamaño mínimo recomendado para el dedo */
+.qty-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  border-radius: 0.75rem;
+  color: #fff;
+  touch-action: manipulation;
+  transition: background-color 150ms ease, transform 120ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+/* Tarjetas de producto y chips: respuesta inmediata al tocar */
+.tile-tap,
+.chip-tap,
+.qty-btn {
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation; /* sin demora de doble toque */
+}
+.tile-tap,
+.chip-tap {
+  transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease,
+    transform 120ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+.tile-tap:active,
+.chip-tap:active,
+.qty-btn:active {
+  transform: scale(0.96);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tile-tap:active,
+  .chip-tap:active,
+  .qty-btn:active {
+    transform: none;
+  }
+}
+
+/* Tarjetas de totales del dashboard: 3 en fila también en el celular */
+@media (max-width: 640px) {
+  .stat-card {
+    margin: 0 !important;
+    padding: 10px !important;
+  }
+}
+
+/* Menú fijo: fondo sólido para que el contenido no se lea por detrás al hacer scroll */
+.nav-sticky {
+  background-color: rgba(15, 23, 42, 0.92);
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
 }

@@ -425,33 +425,33 @@ const Dashboard: React.FC = () => {
   const getMesaIcon = (estado: string) => {
     switch (estado) {
       case 'libre':
-        return <CheckCircle className="h-5 w-5 text-emerald-100" />;
+        return <CheckCircle className="h-full w-full text-emerald-100" />;
       case 'ocupada':
-        return <Utensils className="h-5 w-5 text-red-100" />;
+        return <Utensils className="h-full w-full text-red-100" />;
       case 'pendiente':
-        return <Clock className="h-5 w-5 text-amber-100" />;
+        return <Clock className="h-full w-full text-amber-100" />;
       case 'con_pedido':
-        return <Plus className="h-5 w-5 text-blue-100" />;
+        return <Plus className="h-full w-full text-blue-100" />;
       default:
-        return <Users className="h-5 w-5 text-slate-100" />;
+        return <Users className="h-full w-full text-slate-100" />;
     }
   };
 
   return (
     <div className="space-y-8 animate-fade-in-up">
       {/* Stats Cards */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+      <div className="grid grid-cols-3 gap-2 sm:gap-6">
         <motion.div
           initial={{ opacity: 0, y: 20 }}
           animate={{ opacity: 1, y: 0 }}
-          className="card hover-lift"
+          className="card hover-lift stat-card"
         >
-          <div className="flex items-center justify-between">
-            <div>
-              <p className="text-slate-300 text-sm font-medium">Total Vendido Hoy</p>
-              <p className="text-2xl font-bold text-blue-400">${totalVendidoHoy.toFixed(2)}</p>
+          <div className="flex items-center justify-between gap-2">
+            <div className="min-w-0">
+              <p className="text-slate-300 text-[11px] sm:text-sm font-medium leading-tight">Total Vendido Hoy</p>
+              <p className="text-sm sm:text-2xl font-bold text-blue-400 tabular-nums break-all">${totalVendidoHoy.toFixed(2)}</p>
             </div>
-            <DollarSign className="h-8 w-8 text-blue-400" />
+            <DollarSign className="hidden sm:block h-8 w-8 text-blue-400" />
           </div>
         </motion.div>
 
@@ -459,14 +459,14 @@ const Dashboard: React.FC = () => {
           initial={{ opacity: 0, y: 20 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ delay: 0.1 }}
-          className="card hover-lift"
+          className="card hover-lift stat-card"
         >
-          <div className="flex items-center justify-between">
-            <div>
-              <p className="text-slate-300 text-sm font-medium">Efectivo</p>
-              <p className="text-2xl font-bold text-green-400">${totalEfectivo.toFixed(2)}</p>
+          <div className="flex items-center justify-between gap-2">
+            <div className="min-w-0">
+              <p className="text-slate-300 text-[11px] sm:text-sm font-medium leading-tight">Efectivo</p>
+              <p className="text-sm sm:text-2xl font-bold text-green-400 tabular-nums break-all">${totalEfectivo.toFixed(2)}</p>
             </div>
-            <Banknote className="h-8 w-8 text-green-400" />
+            <Banknote className="hidden sm:block h-8 w-8 text-green-400" />
           </div>
         </motion.div>
 
@@ -474,14 +474,14 @@ const Dashboard: React.FC = () => {
           initial={{ opacity: 0, y: 20 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ delay: 0.2 }}
-          className="card hover-lift"
+          className="card hover-lift stat-card"
         >
-          <div className="flex items-center justify-between">
-            <div>
-              <p className="text-slate-300 text-sm font-medium">Transferencia</p>
-              <p className="text-2xl font-bold text-cyan-400">${totalTransferencia.toFixed(2)}</p>
+          <div className="flex items-center justify-between gap-2">
+            <div className="min-w-0">
+              <p className="text-slate-300 text-[11px] sm:text-sm font-medium leading-tight">Transferencia</p>
+              <p className="text-sm sm:text-2xl font-bold text-cyan-400 tabular-nums break-all">${totalTransferencia.toFixed(2)}</p>
             </div>
-            <CreditCard className="h-8 w-8 text-cyan-400" />
+            <CreditCard className="hidden sm:block h-8 w-8 text-cyan-400" />
           </div>
         </motion.div>
       </div>

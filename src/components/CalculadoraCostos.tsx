@@ -55,6 +55,15 @@ interface Receta {
   resultado?: ResultadoCalculo;
 }
 
+// Configuración por defecto (fuera del componente: referencia estable)
+const configuracionDefault: ConfiguracionCalculo = {
+  cfvPorcentaje: 45,
+  margenPorcentaje: 100,
+  redondeoActivo: true,
+  tipoRedondeo: 'psicologico',
+  multiploRedondeo: 50
+};
+
 const CalculadoraCostos: React.FC = () => {
   const [recetas, setRecetas] = useState<Receta[]>([]);
   const [recetaActiva, setRecetaActiva] = useState<string | null>(null);
@@ -80,14 +89,6 @@ const CalculadoraCostos: React.FC = () => {
     cargarRecetas();
   }, []);
 
-  // Configuración por defecto
-  const configuracionDefault: ConfiguracionCalculo = {
-    cfvPorcentaje: 45,
-    margenPorcentaje: 100,
-    redondeoActivo: true,
-    tipoRedondeo: 'psicologico',
-    multiploRedondeo: 50
-  };
 
   // Función para convertir unidades
   const convertirUnidades = useCallback((cantidad: number, unidadOrigen: string, unidadDestino: string): number => {
@@ -131,7 +132,7 @@ const CalculadoraCostos: React.FC = () => {
         case 'multiplos':
           precioVentaSugerido = Math.ceil(precioVentaSugerido / config.multiploRedondeo) * config.multiploRedondeo;
           break;
-        case 'psicologico':
+        case 'psicologico': {
           // Redondeo psicológico (ej: 1247 -> 1250, 1280 -> 1300)
           const base = Math.floor(precioVentaSugerido / 100) * 100;
           const resto = precioVentaSugerido - base;
@@ -141,6 +142,7 @@ const CalculadoraCostos: React.FC = () => {
             precioVentaSugerido = base + 100;
           }
           break;
+        }
       }
     }
 
@@ -186,7 +188,7 @@ const CalculadoraCostos: React.FC = () => {
     } finally {
       setSaving(false);
     }
-  }, [nombreNuevaReceta, configuracionDefault]);
+  }, [nombreNuevaReceta]);
 
   // Cargar ejemplos de recetas
   const cargarEjemplos = useCallback(async () => {
@@ -278,26 +280,71 @@ const CalculadoraCostos: React.FC = () => {
     } finally {
       setSaving(false);
     }
-  }, [configuracionDefault]);
+  }, []);
 
-  // Referencia para debounce de guardado
-  const saveTimeoutRef = React.useRef<NodeJS.Timeout | null>(null);
+  // ===== Guardado automático confiable =====
+  // Cada receta modificada queda "pendiente" hasta que Firebase confirma.
+  // Antes había un único temporizador compartido: si se editaba una receta y
+  // enseguida otra, la primera nunca se guardaba. Además, al cerrar o recargar
+  // la página dentro del segundo de espera, el cambio se perdía.
+  const pendientesRef = React.useRef(new Map<string, Receta>());
+  const saveTimeoutRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [estadoGuardado, setEstadoGuardado] = useState<'idle' | 'pendiente' | 'guardando' | 'guardado' | 'error'>('idle');
 
-  // Función para guardar receta con debounce (evita muchas escrituras)
-  const guardarRecetaConDebounce = useCallback((receta: Receta) => {
+  const flushGuardado = useCallback(async () => {
     if (saveTimeoutRef.current) {
       clearTimeout(saveTimeoutRef.current);
+      saveTimeoutRef.current = null;
     }
-    
-    saveTimeoutRef.current = setTimeout(async () => {
-      try {
-        await updateRecetaCostos(receta);
-        console.log('💾 Receta guardada:', receta.nombre);
-      } catch (error) {
-        console.error('Error guardando receta:', error);
+    const pendientes = [...pendientesRef.current.values()];
+    if (pendientes.length === 0) return;
+    pendientesRef.current.clear();
+    setEstadoGuardado('guardando');
+
+    const resultados = await Promise.allSettled(pendientes.map(r => updateRecetaCostos(r)));
+    let huboError = false;
+    resultados.forEach((res, i) => {
+      if (res.status === 'rejected') {
+        huboError = true;
+        console.error('Error guardando receta:', pendientes[i].nombre, res.reason);
+        // Si mientras tanto no hubo una versión más nueva, se reintenta luego
+        if (!pendientesRef.current.has(pendientes[i].id)) {
+          pendientesRef.current.set(pendientes[i].id, pendientes[i]);
+        }
       }
-    }, 1000); // Espera 1 segundo después del último cambio
+    });
+    setEstadoGuardado(huboError ? 'error' : pendientesRef.current.size > 0 ? 'pendiente' : 'guardado');
   }, []);
+
+  const guardarRecetaConDebounce = useCallback((receta: Receta) => {
+    pendientesRef.current.set(receta.id, receta);
+    setEstadoGuardado('pendiente');
+    if (saveTimeoutRef.current) clearTimeout(saveTimeoutRef.current);
+    saveTimeoutRef.current = setTimeout(() => { void flushGuardado(); }, 800);
+  }, [flushGuardado]);
+
+  // Guardar lo pendiente al salir de la sección, al minimizar la app en el
+  // celular o al cerrar la pestaña.
+  useEffect(() => {
+    const onHidden = () => {
+      if (document.visibilityState === 'hidden') void flushGuardado();
+    };
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      if (pendientesRef.current.size > 0) {
+        void flushGuardado();
+        e.preventDefault();
+      }
+    };
+    document.addEventListener('visibilitychange', onHidden);
+    window.addEventListener('pagehide', flushGuardado);
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => {
+      document.removeEventListener('visibilitychange', onHidden);
+      window.removeEventListener('pagehide', flushGuardado);
+      window.removeEventListener('beforeunload', onBeforeUnload);
+      void flushGuardado();
+    };
+  }, [flushGuardado]);
 
   // Agregar insumo
   const agregarInsumo = useCallback((recetaId: string) => {
@@ -325,7 +372,7 @@ const CalculadoraCostos: React.FC = () => {
   }, [guardarRecetaConDebounce]);
 
   // Actualizar insumo
-  const actualizarInsumo = useCallback((recetaId: string, insumoId: string, campo: keyof Insumo, valor: any) => {
+  const actualizarInsumo = useCallback((recetaId: string, insumoId: string, campo: keyof Insumo, valor: Insumo[keyof Insumo]) => {
     setRecetas(prev => {
       const nuevasRecetas = prev.map(receta => 
         receta.id === recetaId 
@@ -392,6 +439,7 @@ const CalculadoraCostos: React.FC = () => {
   const eliminarReceta = useCallback(async (recetaId: string) => {
     if (confirm('¿Estás seguro de que quieres eliminar esta receta?')) {
       try {
+        pendientesRef.current.delete(recetaId);
         await deleteRecetaCostos(recetaId);
         setRecetas(prev => prev.filter(r => r.id !== recetaId));
         if (recetaActiva === recetaId) {
@@ -409,6 +457,7 @@ const CalculadoraCostos: React.FC = () => {
     if (confirm('¿Estás seguro de que quieres eliminar todas las recetas guardadas? Esta acción no se puede deshacer.')) {
       try {
         setSaving(true);
+        pendientesRef.current.clear();
         // Eliminar todas las recetas de Firebase
         for (const receta of recetas) {
           await deleteRecetaCostos(receta.id);
@@ -428,8 +477,8 @@ const CalculadoraCostos: React.FC = () => {
   // Recargar recetas desde Firebase
   const recargarRecetas = useCallback(async () => {
     try {
+      await flushGuardado(); // no perder cambios sin guardar al recargar
       setLoading(true);
-      clearRecetasCache();
       const recetasFirebase = await getRecetasCostos(true);
       setRecetas(recetasFirebase as Receta[]);
     } catch (error) {
@@ -437,7 +486,7 @@ const CalculadoraCostos: React.FC = () => {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [flushGuardado]);
 
   // Mostrar loading
   if (loading) {
@@ -527,11 +576,24 @@ const CalculadoraCostos: React.FC = () => {
           <div className="flex items-center justify-between mb-4">
             <div className="flex items-center gap-2">
               <h3 className="text-lg font-semibold text-orange-200">📋 Mis Recetas</h3>
-              {saving && (
-                <span className="text-xs text-orange-400 flex items-center gap-1">
+              {(saving || estadoGuardado === 'guardando' || estadoGuardado === 'pendiente') && (
+                <span className="text-xs text-orange-400 flex items-center gap-1" aria-live="polite">
                   <RefreshCw className="h-3 w-3 animate-spin" />
                   Guardando...
                 </span>
+              )}
+              {!saving && estadoGuardado === 'guardado' && (
+                <span className="text-xs text-emerald-400" aria-live="polite">✓ Guardado en la nube</span>
+              )}
+              {estadoGuardado === 'error' && (
+                <button
+                  type="button"
+                  onClick={() => void flushGuardado()}
+                  className="text-xs text-red-300 underline underline-offset-2"
+                  aria-live="assertive"
+                >
+                  ⚠️ No se pudo guardar · Reintentar
+                </button>
               )}
             </div>
             <div className="flex gap-2">
@@ -555,12 +617,19 @@ const CalculadoraCostos: React.FC = () => {
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
             {recetas.map((receta) => (
-              <motion.button
+              <motion.div
                 key={receta.id}
-                whileHover={{ scale: 1.02 }}
+                role="button"
+                tabIndex={0}
                 whileTap={{ scale: 0.98 }}
                 onClick={() => setRecetaActiva(receta.id)}
-                className={`p-3 rounded-lg border transition-all text-left group ${
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    setRecetaActiva(receta.id);
+                  }
+                }}
+                className={`p-3 rounded-lg border transition-colors text-left group cursor-pointer ${
                   recetaActiva === receta.id
                     ? 'bg-orange-800 bg-opacity-50 border-orange-500 text-orange-100'
                     : 'bg-slate-700 border-slate-600 text-slate-200 hover:border-orange-500'
@@ -573,15 +642,16 @@ const CalculadoraCostos: React.FC = () => {
                       e.stopPropagation();
                       eliminarReceta(receta.id);
                     }}
-                    className="p-1 text-red-400 hover:text-red-300 opacity-0 group-hover:opacity-100 transition-opacity"
+                    className="p-2 -m-1 text-red-400 hover:text-red-300 sm:opacity-0 sm:group-hover:opacity-100 sm:focus:opacity-100 transition-opacity"
+                    aria-label={`Eliminar receta ${receta.nombre}`}
                   >
-                    <Trash2 className="h-3 w-3" />
+                    <Trash2 className="h-4 w-4 sm:h-3 sm:w-3" />
                   </button>
                 </div>
                 <p className="text-xs text-slate-400 mt-1">
                   {receta.insumos.length} insumos
                 </p>
-              </motion.button>
+              </motion.div>
             ))}
           </div>
         </div>

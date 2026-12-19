@@ -1,89 +1,43 @@
-import React, { useState, useMemo } from 'react';
+import React, { useRef, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Plus, Minus, ShoppingCart, Search, X } from 'lucide-react';
+import { ShoppingCart, X } from 'lucide-react';
 import { useStore } from '../store/useStore';
 import { Producto, PedidoItem } from '../types';
 import { addVenta, descontarStockPedido } from '../services/firebase';
 import RemitoModal from './RemitoModal';
+import ProductPicker from './pedido/ProductPicker';
+import PedidoLineas from './pedido/PedidoLineas';
+import {
+  agregarAlPedido,
+  cambiarCantidadPedido,
+  cambiarPrecioPedido,
+  formatoPesos,
+  totalPedido,
+  unidadesPedido
+} from './pedido/pedidoUtils';
 
 const PedidosParaLlevar: React.FC = () => {
   const { productos, addVenta: addVentaStore, setProductoStock } = useStore();
   const [pedido, setPedido] = useState<PedidoItem[]>([]);
   const [metodoPago, setMetodoPago] = useState<'efectivo' | 'transferencia'>('efectivo');
-  const [searchTerm, setSearchTerm] = useState('');
-  const [isAddingProduct, setIsAddingProduct] = useState(false);
   const [showRemito, setShowRemito] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  // Protección contra toques dobles al agregar (300 ms, igual que antes)
+  const bloqueadoRef = useRef(false);
+  const pedidoRef = useRef<HTMLDivElement>(null);
 
-  // Filtrar productos por término de búsqueda
-  const productosFiltrados = useMemo(() => {
-    if (!searchTerm.trim()) return productos;
-    
-    return productos.filter(producto =>
-      producto.nombre.toLowerCase().includes(searchTerm.toLowerCase())
-    );
-  }, [productos, searchTerm]);
-
-  const agregarProducto = async (producto: Producto) => {
-    // Protección contra clicks múltiples
-    if (isAddingProduct) return;
-    
-    setIsAddingProduct(true);
-    
-    try {
-      const itemExistente = pedido.find(item => item.productoId === producto.id);
-      const cantidadActual = itemExistente ? itemExistente.cantidad : 0;
-      const nuevaCantidad = cantidadActual + 1;
-      
-      if (itemExistente) {
-        setPedido(pedido.map(item =>
-          item.productoId === producto.id
-            ? { ...item, cantidad: nuevaCantidad, total: nuevaCantidad * item.precioUnitario }
-            : item
-        ));
-      } else {
-        setPedido([...pedido, {
-          productoId: producto.id,
-          nombre: producto.nombre,
-          precioUnitario: producto.precio,
-          cantidad: 1,
-          total: producto.precio
-        }]);
-      }
-      
-      // Delay de protección (300ms)
-      await new Promise(resolve => setTimeout(resolve, 300));
-    } finally {
-      setIsAddingProduct(false);
-    }
+  const agregarProducto = (producto: Producto) => {
+    if (bloqueadoRef.current) return;
+    bloqueadoRef.current = true;
+    setPedido(prev => agregarAlPedido(prev, producto));
+    if ('vibrate' in navigator) navigator.vibrate?.(8);
+    window.setTimeout(() => { bloqueadoRef.current = false; }, 300);
   };
 
-  const cambiarCantidad = (productoId: string, nuevaCantidad: number) => {
-    if (nuevaCantidad <= 0) {
-      setPedido(pedido.filter(item => item.productoId !== productoId));
-    } else {
-      setPedido(pedido.map(item =>
-        item.productoId === productoId
-          ? { ...item, cantidad: nuevaCantidad, total: nuevaCantidad * item.precioUnitario }
-          : item
-      ));
-    }
-  };
+  const total = totalPedido(pedido);
+  const unidades = unidadesPedido(pedido);
 
-  const cambiarPrecio = (productoId: string, nuevoPrecio: number) => {
-    if (nuevoPrecio > 0) {
-      setPedido(pedido.map(item =>
-        item.productoId === productoId
-          ? { ...item, precioUnitario: nuevoPrecio, total: item.cantidad * nuevoPrecio }
-          : item
-      ));
-    }
-  };
-
-  const total = pedido.reduce((sum, item) => sum + item.total, 0);
-
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleSubmit = async () => {
     if (isSubmitting) return; // evita registrar la venta dos veces
     if (pedido.length === 0) {
       alert('Agrega al menos un producto al pedido');
@@ -121,233 +75,140 @@ const PedidosParaLlevar: React.FC = () => {
   const limpiarPedido = () => {
     setPedido([]);
     setMetodoPago('efectivo');
-    setSearchTerm('');
   };
 
+  const verPedido = () => pedidoRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+
+  const botonGuardar = (
+    <button
+      type="button"
+      onClick={handleSubmit}
+      disabled={isSubmitting || pedido.length === 0}
+      aria-busy={isSubmitting}
+      className="btn-primary shrink-0 px-5 py-3 text-base font-semibold disabled:cursor-not-allowed disabled:opacity-60"
+    >
+      {isSubmitting ? '⏳ Guardando...' : '💾 Guardar'}
+    </button>
+  );
+
   return (
-    <div className="space-y-8">
-      <div className="flex items-center justify-between">
-        <div className="flex items-center space-x-3">
-          <ShoppingCart className="h-8 w-8 text-blue-400" />
-          <h1 className="text-3xl font-bold text-slate-100">📦 Pedidos Para Llevar</h1>
-        </div>
+    <div className="space-y-6 pb-28 lg:space-y-8 lg:pb-0">
+      <div className="flex items-center gap-3">
+        <ShoppingCart className="h-7 w-7 text-blue-400 sm:h-8 sm:w-8" />
+        <h1 className="text-2xl font-bold text-slate-100 sm:text-3xl">📦 Para Llevar</h1>
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-2 lg:gap-8">
         {/* Panel de Productos */}
-        <motion.div
-          initial={{ opacity: 0, x: -20 }}
-          animate={{ opacity: 1, x: 0 }}
+        <motion.section
+          initial={{ opacity: 0, y: 8 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.25, ease: [0.23, 1, 0.32, 1] }}
           className="card"
+          aria-label="Productos"
         >
-          <h2 className="text-xl font-bold text-slate-100 mb-6">
-            🍽️ Productos Disponibles
-          </h2>
-          
-          {/* Barra de Búsqueda */}
-          <div className="relative mb-6">
-            <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 h-4 w-4 text-slate-400" />
-            <input
-              type="text"
-              placeholder="🔍 Buscar productos por nombre..."
-              value={searchTerm}
-              onChange={(e) => setSearchTerm(e.target.value)}
-              className="input-field w-full pl-10 pr-4"
-            />
-          </div>
-
-          {/* Lista de Productos */}
-          <div className="space-y-3 max-h-96 overflow-y-auto pr-2">
-            {productosFiltrados.length === 0 ? (
-              <div className="text-center py-12 text-slate-400">
-                {searchTerm ? '🔍 No se encontraron productos' : '📦 No hay productos disponibles'}
-              </div>
-            ) : (
-              productosFiltrados.map((producto) => (
-                <motion.button
-                  key={producto.id}
-                  whileHover={{ scale: 1.02, x: 4 }}
-                  whileTap={{ scale: 0.98 }}
-                  onClick={() => agregarProducto(producto)}
-                  className="w-full p-4 bg-slate-700 hover:bg-slate-600 rounded-xl border border-slate-600 hover:border-slate-500 transition-all duration-200 text-left group"
-                >
-                  <div className="flex items-center justify-between">
-                    <div className="flex-1">
-                      <h3 className="font-semibold text-slate-100 group-hover:text-white transition-colors text-lg">
-                        {producto.nombre}
-                      </h3>
-                      <div className="flex items-center justify-between mt-2">
-                        <span className="text-slate-300 text-base">
-                          💰 ${producto.precio.toFixed(2)}
-                        </span>
-                        {producto.stock !== undefined && (
-                          <span className="text-emerald-400 text-sm">
-                            📦 Stock: {producto.stock}
-                          </span>
-                        )}
-                      </div>
-                    </div>
-                    <div className="ml-4 p-3 bg-blue-600 hover:bg-blue-500 rounded-xl transition-colors">
-                      <Plus className="h-5 w-5 text-white" />
-                    </div>
-                  </div>
-                </motion.button>
-              ))
-            )}
-          </div>
-        </motion.div>
+          <h2 className="mb-4 text-xl font-bold text-slate-100">🍽️ Productos</h2>
+          <ProductPicker
+            productos={productos}
+            pedido={pedido}
+            onAgregar={agregarProducto}
+            gridClassName="lg:max-h-[60vh] lg:overflow-y-auto lg:pr-1"
+          />
+        </motion.section>
 
         {/* Panel del Pedido */}
-        <motion.div
-          initial={{ opacity: 0, x: 20 }}
-          animate={{ opacity: 1, x: 0 }}
-          transition={{ delay: 0.1 }}
-          className="card"
+        <motion.section
+          ref={pedidoRef}
+          initial={{ opacity: 0, y: 8 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.25, delay: 0.05, ease: [0.23, 1, 0.32, 1] }}
+          className="card scroll-mt-4"
+          aria-label="Pedido actual"
         >
-          <div className="flex items-center justify-between mb-6">
-            <h2 className="text-xl font-bold text-slate-100">
-              🛒 Pedido Actual
-            </h2>
+          <div className="mb-4 flex items-center justify-between gap-2">
+            <h2 className="text-xl font-bold text-slate-100">🛒 Pedido</h2>
             {pedido.length > 0 && (
-              <div className="flex items-center space-x-2">
+              <div className="flex items-center gap-2">
                 <button
+                  type="button"
                   onClick={() => setShowRemito(true)}
-                  className="flex items-center space-x-2 px-3 py-2 bg-slate-600 hover:bg-slate-500 text-white rounded-lg transition-colors text-sm"
+                  className="chip-tap flex items-center gap-1.5 rounded-lg bg-slate-600 px-3 py-2.5 text-sm text-white hover:bg-slate-500"
                 >
-                  <span>🧾</span>
-                  <span>Remito</span>
+                  🧾 Remito
                 </button>
                 <button
+                  type="button"
                   onClick={limpiarPedido}
-                  className="flex items-center space-x-2 px-3 py-2 bg-red-600 hover:bg-red-700 text-white rounded-lg transition-colors text-sm"
+                  className="chip-tap flex items-center gap-1.5 rounded-lg bg-red-600 px-3 py-2.5 text-sm text-white hover:bg-red-700"
                 >
-                  <X className="h-4 w-4" />
-                  <span>Limpiar</span>
+                  <X className="h-4 w-4" /> Limpiar
                 </button>
               </div>
             )}
           </div>
-          
-          {pedido.length === 0 ? (
-            <div className="text-center py-16 text-slate-400">
-              <div className="text-6xl mb-4">🛒</div>
-              <p className="text-lg mb-2">No hay productos en el pedido</p>
-              <p className="text-sm">Selecciona productos del panel izquierdo</p>
-            </div>
-          ) : (
-            <>
-              {/* Lista de Productos del Pedido */}
-              <div className="space-y-4 mb-6 max-h-80 overflow-y-auto">
-                {pedido.map((item) => (
-                  <motion.div
-                    key={item.productoId}
-                    initial={{ opacity: 0, y: -10 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2 p-4 bg-slate-700 rounded-xl border border-slate-600"
-                  >
-                    <div className="flex-1">
-                      <h3 className="font-semibold text-slate-100 text-lg">{item.nombre}</h3>
-                      <div className="flex items-center gap-2 mt-1">
-                        <span className="text-slate-300 text-sm">💰 $</span>
-                        <input
-                          type="number"
-                          step="1"
-                          min="1"
-                          value={Math.round(item.precioUnitario)}
-                          onChange={(e) => {
-                            const nuevoPrecio = parseInt(e.target.value);
-                            if (!isNaN(nuevoPrecio) && nuevoPrecio > 0) {
-                              cambiarPrecio(item.productoId, nuevoPrecio);
-                            }
-                          }}
-                          onFocus={(e) => e.target.select()}
-                          className="bg-slate-600 border border-slate-500 rounded px-2 py-1 text-sm text-slate-100 w-20 focus:border-blue-500 focus:outline-none text-center"
-                          title="Modificar precio (números enteros)"
-                        />
-                        <span className="text-slate-300 text-sm">c/u x {item.cantidad}</span>
-                      </div>
-                    </div>
-                    
-                    <div className="flex items-center space-x-3">
-                      <span className="text-emerald-400 font-bold text-xl">
-                        ${(item.total || 0).toFixed(2)}
-                      </span>
-                      <div className="flex items-center space-x-2">
-                        <button
-                          onClick={() => cambiarCantidad(item.productoId, item.cantidad - 1)}
-                          className="p-2 bg-red-600 hover:bg-red-500 rounded-lg transition-colors"
-                        >
-                          <Minus className="h-4 w-4 text-white" />
-                        </button>
-                        <span className="text-slate-100 font-bold text-lg min-w-[2.5rem] text-center">
-                          {item.cantidad}
-                        </span>
-                        <button
-                          onClick={() => cambiarCantidad(item.productoId, item.cantidad + 1)}
-                          className="p-2 bg-green-600 hover:bg-green-500 rounded-lg transition-colors"
-                        >
-                          <Plus className="h-4 w-4 text-white" />
-                        </button>
-                      </div>
-                    </div>
-                  </motion.div>
-                ))}
-              </div>
 
-              {/* Total y Método de Pago */}
-              <div className="border-t border-slate-600 pt-6">
-                <div className="flex items-center justify-between mb-6">
-                  <span className="text-xl font-semibold text-slate-200">Total:</span>
-                  <span className="text-3xl font-bold text-emerald-400">
-                    ${total.toFixed(2)}
-                  </span>
+          <PedidoLineas
+            pedido={pedido}
+            onCambiarCantidad={(id, c) => setPedido(prev => cambiarCantidadPedido(prev, id, c))}
+            onCambiarPrecio={(id, p) => setPedido(prev => cambiarPrecioPedido(prev, id, p))}
+          />
+
+          {pedido.length > 0 && (
+            <div className="mt-5 space-y-4 border-t border-slate-600 pt-5">
+              <fieldset>
+                <legend className="mb-2 block text-sm font-medium text-slate-300">💳 Método de pago</legend>
+                <div className="grid grid-cols-2 gap-2">
+                  {(['efectivo', 'transferencia'] as const).map(m => (
+                    <button
+                      key={m}
+                      type="button"
+                      aria-pressed={metodoPago === m}
+                      onClick={() => setMetodoPago(m)}
+                      className={`chip-tap rounded-xl border px-3 py-3 font-medium ${
+                        metodoPago === m
+                          ? 'border-blue-400 bg-blue-600 text-white'
+                          : 'border-slate-600 bg-slate-700 text-slate-200 hover:bg-slate-600'
+                      }`}
+                    >
+                      {m === 'efectivo' ? '💵 Efectivo' : '🏦 Transferencia'}
+                    </button>
+                  ))}
                 </div>
-                
-                <div className="mb-6">
-                  <label className="block text-slate-300 text-sm font-medium mb-3">
-                    💳 Método de Pago
-                  </label>
-                  <div className="flex space-x-6">
-                    <label className="flex items-center space-x-3 cursor-pointer">
-                      <input
-                        type="radio"
-                        value="efectivo"
-                        checked={metodoPago === 'efectivo'}
-                        onChange={(e) => setMetodoPago(e.target.value as 'efectivo' | 'transferencia')}
-                        className="text-blue-600 h-4 w-4"
-                      />
-                      <span className="text-slate-200 text-lg">💵 Efectivo</span>
-                    </label>
-                    <label className="flex items-center space-x-3 cursor-pointer">
-                      <input
-                        type="radio"
-                        value="transferencia"
-                        checked={metodoPago === 'transferencia'}
-                        onChange={(e) => setMetodoPago(e.target.value as 'efectivo' | 'transferencia')}
-                        className="text-blue-600 h-4 w-4"
-                      />
-                      <span className="text-slate-200 text-lg">🏦 Transferencia</span>
-                    </label>
-                  </div>
+              </fieldset>
+
+              {/* En escritorio el total y el botón van acá; en el celular en la barra fija */}
+              <div className="hidden items-center justify-between gap-4 lg:flex">
+                <div>
+                  <p className="text-sm text-slate-400">Total</p>
+                  <p className="text-3xl font-bold tabular-nums text-emerald-400">{formatoPesos(total)}</p>
                 </div>
-                
-                <div className="modal-buttons-mobile">
-                  <motion.button
-                    whileHover={{ scale: 1.02 }}
-                    whileTap={{ scale: 0.98 }}
-                    onClick={handleSubmit}
-                    disabled={isSubmitting}
-                    aria-busy={isSubmitting}
-                    className="w-full btn-primary py-4 text-lg font-semibold disabled:opacity-60 disabled:cursor-not-allowed"
-                  >
-                    {isSubmitting ? '⏳ Guardando...' : '💾 Guardar Pedido Para Llevar'}
-                  </motion.button>
-                </div>
+                {botonGuardar}
               </div>
-            </>
+            </div>
           )}
-        </motion.div>
+        </motion.section>
       </div>
+
+      {/* Barra inferior fija en celular */}
+      <AnimatePresence>
+        {pedido.length > 0 && (
+          <motion.div
+            initial={{ y: '110%' }}
+            animate={{ y: 0 }}
+            exit={{ y: '110%', transition: { duration: 0.18 } }}
+            transition={{ duration: 0.3, ease: [0.32, 0.72, 0, 1] }}
+            className="mobile-action-bar fixed inset-x-0 bottom-0 z-40 flex items-center gap-3 border-t border-slate-700 bg-slate-900/95 px-4 pt-3 backdrop-blur lg:hidden"
+          >
+            <button type="button" onClick={verPedido} className="min-w-0 flex-1 text-left" aria-label="Ver pedido">
+              <span className="block text-xs text-slate-400">
+                {unidades} {unidades === 1 ? 'producto' : 'productos'} · {metodoPago === 'efectivo' ? 'Efectivo' : 'Transferencia'}
+              </span>
+              <span className="block text-2xl font-bold tabular-nums text-emerald-400">{formatoPesos(total)}</span>
+            </button>
+            {botonGuardar}
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       {/* Modal de Remito */}
       <AnimatePresence>
