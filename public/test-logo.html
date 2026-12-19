@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Test Logo - Rincón del Mate</title>
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            max-width: 800px;
+            margin: 0 auto;
+            padding: 20px;
+            background-color: #f5f5f5;
+        }
+        .logo-test {
+            text-align: center;
+            margin: 20px 0;
+        }
+        .logo-test img {
+            max-width: 200px;
+            height: auto;
+            border: 2px solid #333;
+            border-radius: 10px;
+        }
+        .url-test {
+            background-color: white;
+            padding: 15px;
+            border-radius: 8px;
+            margin: 10px 0;
+            border-left: 4px solid #007cba;
+        }
+        .status {
+            padding: 10px;
+            border-radius: 5px;
+            margin: 5px 0;
+        }
+        .success { background-color: #d4edda; color: #155724; }
+        .error { background-color: #f8d7da; color: #721c24; }
+    </style>
+</head>
+<body>
+    <h1>🧪 Test de Logo - Rincón del Mate</h1>
+    
+    <div class="url-test">
+        <h3>URLs de Prueba:</h3>
+        <p><strong>Logo directo:</strong> <a href="https://cassdev.com.ar/GestionMate/logo%20rincon%20mate.jpeg" target="_blank">https://cassdev.com.ar/GestionMate/logo%20rincon%20mate.jpeg</a></p>
+        <p><strong>Manifest:</strong> <a href="https://cassdev.com.ar/GestionMate/manifest.json" target="_blank">https://cassdev.com.ar/GestionMate/manifest.json</a></p>
+    </div>
+
+    <div class="logo-test">
+        <h3>Logo desde URL absoluta:</h3>
+        <img src="https://cassdev.com.ar/GestionMate/logo%20rincon%20mate.jpeg" alt="Logo Rincón del Mate" id="logo-absoluto">
+        <p id="status-absoluto" class="status">Cargando...</p>
+    </div>
+
+    <div class="logo-test">
+        <h3>Logo desde URL relativa:</h3>
+        <img src="/GestionMate/logo rincon mate.jpeg" alt="Logo Rincón del Mate" id="logo-relativo">
+        <p id="status-relativo" class="status">Cargando...</p>
+    </div>
+
+    <div class="logo-test">
+        <h3>Logo desde URL codificada:</h3>
+        <img src="/GestionMate/logo%20rincon%20mate.jpeg" alt="Logo Rincón del Mate" id="logo-codificado">
+        <p id="status-codificado" class="status">Cargando...</p>
+    </div>
+
+    <script>
+        // Función para verificar el estado de las imágenes
+        function checkImageStatus(imgElement, statusElement) {
+            imgElement.onload = function() {
+                statusElement.textContent = '✅ Imagen cargada correctamente';
+                statusElement.className = 'status success';
+            };
+            
+            imgElement.onerror = function() {
+                statusElement.textContent = '❌ Error al cargar la imagen';
+                statusElement.className = 'status error';
+            };
+        }
+
+        // Verificar todas las imágenes
+        checkImageStatus(
+            document.getElementById('logo-absoluto'), 
+            document.getElementById('status-absoluto')
+        );
+        
+        checkImageStatus(
+            document.getElementById('logo-relativo'), 
+            document.getElementById('status-relativo')
+        );
+        
+        checkImageStatus(
+            document.getElementById('logo-codificado'), 
+            document.getElementById('status-codificado')
+        );
+
+        // Verificar el manifest
+        fetch('https://cassdev.com.ar/GestionMate/manifest.json')
+            .then(response => {
+                if (response.ok) {
+                    console.log('✅ Manifest accesible');
+                } else {
+                    console.log('❌ Error en manifest:', response.status);
+                }
+            })
+            .catch(error => {
+                console.log('❌ Error al acceder al manifest:', error);
+            });
+    </script>
+</body>
+</html>

@@ -1,0 +1,359 @@
+import {
+  collection,
+  doc,
+  getDocs,
+  addDoc,
+  setDoc,
+  updateDoc,
+  deleteDoc,
+  onSnapshot,
+  query,
+  orderBy,
+  Timestamp,
+  getDoc
+} from 'firebase/firestore';
+import { db } from '../config/firebase';
+import { Mesa, Producto, Venta, PedidoParaLlevar } from '../types';
+
+export const mesasCollection = collection(db, 'mesas');
+export const productosCollection = collection(db, 'productos');
+export const ventasCollection = collection(db, 'ventas');
+export const pedidosParaLlevarCollection = collection(db, 'pedidos_para_llevar');
+
+// Mesas
+export const getMesas = async (): Promise<Mesa[]> => {
+  const snapshot = await getDocs(mesasCollection);
+  return snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as Mesa));
+};
+
+export const addMesa = async (mesa: Omit<Mesa, 'id'>) => {
+  // Filtrar campos undefined para evitar errores de Firebase
+  const mesaData = {
+    numeroMesa: mesa.numeroMesa,
+    ...(mesa.nombreCliente && { nombreCliente: mesa.nombreCliente }),
+    estado: mesa.estado,
+    pedido: mesa.pedido,
+    total: mesa.total,
+    ...(mesa.metodoPago !== undefined && { metodoPago: mesa.metodoPago }),
+    ...(mesa.hora !== undefined && { hora: mesa.hora ? Timestamp.fromDate(mesa.hora) : null })
+  };
+  
+  // Usar addDoc para que Firebase genere un ID único
+  return await addDoc(mesasCollection, mesaData);
+};
+
+
+
+export const updateMesa = async (mesa: Mesa) => {
+  const mesaRef = doc(db, 'mesas', mesa.id);
+  
+  // Filtrar campos undefined para evitar errores de Firebase
+  const mesaData: any = {
+    numeroMesa: mesa.numeroMesa,
+    estado: mesa.estado,
+    pedido: mesa.pedido,
+    total: mesa.total,
+    ...(mesa.metodoPago !== undefined && { metodoPago: mesa.metodoPago }),
+    ...(mesa.hora !== undefined && { hora: mesa.hora ? Timestamp.fromDate(mesa.hora) : null })
+  };
+  
+  // Agregar o eliminar nombreCliente según corresponda
+  if (mesa.nombreCliente) {
+    mesaData.nombreCliente = mesa.nombreCliente;
+  } else if (mesa.estado === 'libre') {
+    // Si la mesa está libre, eliminar el nombre del cliente
+    mesaData.nombreCliente = null;
+  }
+  
+  await updateDoc(mesaRef, mesaData);
+};
+
+export const deleteMesa = async (id: string) => {
+  const mesaRef = doc(db, 'mesas', id);
+  await deleteDoc(mesaRef);
+};
+
+export const subscribeMesas = (callback: (mesas: Mesa[]) => void) => {
+  return onSnapshot(mesasCollection, (snapshot) => {
+    const mesas = snapshot.docs.map(doc => {
+      const data = doc.data();
+      return {
+        id: doc.id,
+        ...data,
+        hora: data.hora?.toDate()
+      } as Mesa;
+    });
+    callback(mesas);
+  });
+};
+
+// Productos
+export const getProductos = async (): Promise<Producto[]> => {
+  const snapshot = await getDocs(productosCollection);
+  return snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as Producto));
+};
+
+export const addProducto = async (producto: Omit<Producto, 'id'>) => {
+  // Filtrar campos undefined para evitar errores de Firebase
+  const productoData = {
+    nombre: producto.nombre,
+    precio: producto.precio,
+    stock: producto.stock,
+    categoria: producto.categoria
+  };
+  
+  return await addDoc(productosCollection, productoData);
+};
+
+export const updateProducto = async (producto: Producto) => {
+  const productoRef = doc(db, 'productos', producto.id);
+  // Filtrar campos undefined para evitar errores de Firebase
+  const productoData = {
+    nombre: producto.nombre,
+    precio: producto.precio,
+    stock: producto.stock,
+    categoria: producto.categoria
+  };
+  
+  await updateDoc(productoRef, productoData);
+};
+
+// Función para actualizar stock de productos
+export const updateProductoStock = async (productoId: string, cantidadVendida: number) => {
+  const productoRef = doc(db, 'productos', productoId);
+  const productoDoc = await getDoc(productoRef);
+  
+  if (productoDoc.exists()) {
+    const data = productoDoc.data() as Producto;
+    const nuevoStock = Math.max(0, (data.stock || 0) - cantidadVendida);
+    
+    await updateDoc(productoRef, {
+      stock: nuevoStock
+    });
+  }
+};
+
+
+
+export const deleteProducto = async (id: string) => {
+  const productoRef = doc(db, 'productos', id);
+  await deleteDoc(productoRef);
+};
+
+// Ventas
+export const getVentas = async (): Promise<Venta[]> => {
+  const q = query(ventasCollection, orderBy('hora', 'desc'));
+  const snapshot = await getDocs(q);
+  return snapshot.docs.map(doc => {
+    const data = doc.data();
+    return {
+      id: doc.id,
+      ...data,
+      hora: data.hora.toDate()
+    } as Venta;
+  });
+};
+
+export const addVenta = async (venta: Omit<Venta, 'id'>) => {
+  return await addDoc(ventasCollection, {
+    ...venta,
+    hora: Timestamp.fromDate(venta.hora)
+  });
+};
+
+export const updateVenta = async (venta: Venta) => {
+  const ventaRef = doc(db, 'ventas', venta.id);
+  await updateDoc(ventaRef, {
+    ...venta,
+    hora: Timestamp.fromDate(venta.hora)
+  });
+};
+
+export const deleteVenta = async (id: string) => {
+  const ventaRef = doc(db, 'ventas', id);
+  await deleteDoc(ventaRef);
+};
+
+// Pedidos para llevar
+export const getPedidosParaLlevar = async (): Promise<PedidoParaLlevar[]> => {
+  const q = query(pedidosParaLlevarCollection, orderBy('hora', 'desc'));
+  const snapshot = await getDocs(q);
+  return snapshot.docs.map(doc => {
+    const data = doc.data();
+    return {
+      id: doc.id,
+      ...data,
+      hora: data.hora.toDate()
+    } as PedidoParaLlevar;
+  });
+};
+
+export const addPedidoParaLlevar = async (pedido: Omit<PedidoParaLlevar, 'id'>) => {
+  return await addDoc(pedidosParaLlevarCollection, {
+    ...pedido,
+    hora: Timestamp.fromDate(pedido.hora)
+  });
+};
+
+export const updatePedidoParaLlevar = async (pedido: PedidoParaLlevar) => {
+  const pedidoRef = doc(db, 'pedidos_para_llevar', pedido.id);
+  await updateDoc(pedidoRef, {
+    pedido: pedido.pedido,
+    total: pedido.total,
+    metodoPago: pedido.metodoPago,
+    hora: Timestamp.fromDate(pedido.hora)
+  });
+};
+
+export const deletePedidoParaLlevar = async (id: string) => {
+  const pedidoRef = doc(db, 'pedidos_para_llevar', id);
+  await deleteDoc(pedidoRef);
+};
+
+export const subscribePedidosParaLlevar = (callback: (pedidos: PedidoParaLlevar[]) => void) => {
+  return onSnapshot(pedidosParaLlevarCollection, (snapshot) => {
+    const pedidos = snapshot.docs.map(doc => {
+      const data = doc.data();
+      return {
+        id: doc.id,
+        ...data,
+        hora: data.hora?.toDate()
+      } as PedidoParaLlevar;
+    });
+    callback(pedidos);
+  });
+};
+
+// ============================================
+// RECETAS DE CALCULADORA DE COSTOS
+// ============================================
+
+// Tipos para recetas (definidos aquí para evitar dependencias circulares)
+interface RecetaInsumo {
+  id: string;
+  nombre: string;
+  unidad: string;
+  cantidadUsada: number;
+  precioBase: number;
+  unidadBase: string;
+}
+
+interface RecetaConfiguracion {
+  cfvPorcentaje: number;
+  margenPorcentaje: number;
+  redondeoActivo: boolean;
+  tipoRedondeo: 'entero' | 'multiplos' | 'psicologico';
+  multiploRedondeo: number;
+}
+
+export interface RecetaCostos {
+  id: string;
+  nombre: string;
+  insumos: RecetaInsumo[];
+  configuracion: RecetaConfiguracion;
+  updatedAt?: Date;
+}
+
+// Colección de recetas
+export const recetasCollection = collection(db, 'recetas_costos');
+
+// Cache local para evitar lecturas innecesarias
+const RECETAS_CACHE_KEY = 'recetas_costos_cache';
+const RECETAS_CACHE_TIMESTAMP_KEY = 'recetas_costos_cache_timestamp';
+const CACHE_DURATION = 1000 * 60 * 60; // 1 hora de cache válido
+
+// Función para obtener recetas del cache
+const getRecetasFromCache = (): RecetaCostos[] | null => {
+  try {
+    const cached = localStorage.getItem(RECETAS_CACHE_KEY);
+    const timestamp = localStorage.getItem(RECETAS_CACHE_TIMESTAMP_KEY);
+    
+    if (cached && timestamp) {
+      const cacheAge = Date.now() - parseInt(timestamp);
+      if (cacheAge < CACHE_DURATION) {
+        console.log('📦 Usando recetas desde cache local');
+        return JSON.parse(cached);
+      }
+    }
+  } catch (error) {
+    console.error('Error leyendo cache de recetas:', error);
+  }
+  return null;
+};
+
+// Función para guardar recetas en cache
+const saveRecetasToCache = (recetas: RecetaCostos[]) => {
+  try {
+    localStorage.setItem(RECETAS_CACHE_KEY, JSON.stringify(recetas));
+    localStorage.setItem(RECETAS_CACHE_TIMESTAMP_KEY, Date.now().toString());
+    console.log('💾 Recetas guardadas en cache local');
+  } catch (error) {
+    console.error('Error guardando cache de recetas:', error);
+  }
+};
+
+// Obtener todas las recetas (con cache)
+export const getRecetasCostos = async (forceRefresh = false): Promise<RecetaCostos[]> => {
+  // Intentar usar cache primero (si no se fuerza refresh)
+  if (!forceRefresh) {
+    const cached = getRecetasFromCache();
+    if (cached) {
+      return cached;
+    }
+  }
+  
+  console.log('🔄 Cargando recetas desde Firebase...');
+  const snapshot = await getDocs(recetasCollection);
+  const recetas = snapshot.docs.map(doc => ({
+    id: doc.id,
+    ...doc.data()
+  } as RecetaCostos));
+  
+  // Guardar en cache
+  saveRecetasToCache(recetas);
+  
+  return recetas;
+};
+
+// Agregar nueva receta
+export const addRecetaCostos = async (receta: Omit<RecetaCostos, 'id'>): Promise<string> => {
+  const docRef = await addDoc(recetasCollection, {
+    ...receta,
+    updatedAt: Timestamp.now()
+  });
+  
+  // Invalidar cache
+  localStorage.removeItem(RECETAS_CACHE_TIMESTAMP_KEY);
+  
+  return docRef.id;
+};
+
+// Actualizar receta existente
+export const updateRecetaCostos = async (receta: RecetaCostos): Promise<void> => {
+  const recetaRef = doc(db, 'recetas_costos', receta.id);
+  await updateDoc(recetaRef, {
+    nombre: receta.nombre,
+    insumos: receta.insumos,
+    configuracion: receta.configuracion,
+    updatedAt: Timestamp.now()
+  });
+  
+  // Invalidar cache
+  localStorage.removeItem(RECETAS_CACHE_TIMESTAMP_KEY);
+};
+
+// Eliminar receta
+export const deleteRecetaCostos = async (id: string): Promise<void> => {
+  const recetaRef = doc(db, 'recetas_costos', id);
+  await deleteDoc(recetaRef);
+  
+  // Invalidar cache
+  localStorage.removeItem(RECETAS_CACHE_TIMESTAMP_KEY);
+};
+
+// Limpiar cache de recetas (útil para forzar recarga)
+export const clearRecetasCache = () => {
+  localStorage.removeItem(RECETAS_CACHE_KEY);
+  localStorage.removeItem(RECETAS_CACHE_TIMESTAMP_KEY);
+  console.log('🗑️ Cache de recetas limpiado');
+};

@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://cassdev.com.ar/GestionMate/sitemap.xml
